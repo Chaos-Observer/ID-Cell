@@ -1,5 +1,6 @@
 {
   "name": "协议拒绝：未知帧类型与未支持标志",
+  "covers": ["FR-056", "NFR-036", "NFR-033"],
   "duration_ms": 2000,
   "seed": 31,
   "key": "idcell-lab-key",

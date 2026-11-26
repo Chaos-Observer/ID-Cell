@@ -1,5 +1,6 @@
 {
   "name": "协议档：RT 设备出站帧携带 PROF=1，STD 设备为 0",
+  "covers": ["FR-062", "FR-102"],
   "duration_ms": 4000,
   "seed": 23,
   "key": "idcell-lab-key",

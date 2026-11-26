@@ -1,5 +1,6 @@
 {
   "name": "采集质量与报警：跳变注入、分级报警与恢复",
+  "covers": [],
   "duration_ms": 5000,
   "seed": 46,
   "key": "idcell-lab-key",

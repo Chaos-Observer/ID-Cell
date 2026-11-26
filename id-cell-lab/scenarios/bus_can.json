@@ -1,5 +1,6 @@
 {
   "name": "CAN 多主总线：共享介质与仲裁排队",
+  "covers": [],
   "duration_ms": 6000,
   "seed": 43,
   "key": "idcell-lab-key",

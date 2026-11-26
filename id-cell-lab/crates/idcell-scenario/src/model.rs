@@ -586,6 +586,17 @@ pub struct Scenario {
     pub source: String,
     /// 场景默认档位（设备未单独声明时生效）。
     pub profile: Profile,
+    /// 本场景验证的需求编号（FR-/NFR-/SEC-）；为空表示仅为仿真器自测。
+    pub covers: Vec<String>,
+}
+
+/// 需求编号格式：FR-/NFR-/SEC- 后接三位数字。
+fn is_req_id(s: &str) -> bool {
+    let num = s
+        .strip_prefix("FR-")
+        .or_else(|| s.strip_prefix("NFR-"))
+        .or_else(|| s.strip_prefix("SEC-"));
+    matches!(num, Some(n) if n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 impl Scenario {
@@ -614,6 +625,16 @@ impl Scenario {
             .str_field("key")
             .map(|k| k.into_bytes())
             .unwrap_or_else(|| b"idcell-lab-key".to_vec());
+        let mut covers = Vec::new();
+        if let Some(items) = root.array_field("covers") {
+            for c in items {
+                let id = c.as_str().ok_or("covers 只能包含字符串")?.to_string();
+                if !is_req_id(&id) {
+                    return Err(format!("covers 中的需求编号格式不对：{id}（应为 FR-/NFR-/SEC- 加三位数字）"));
+                }
+                covers.push(id);
+            }
+        }
         let default_link = root
             .get("link")
             .map(LinkSpec::parse)
@@ -675,6 +696,7 @@ impl Scenario {
                 .as_deref()
                 .and_then(Profile::parse)
                 .unwrap_or(Profile::Host),
+            covers,
         })
     }
 

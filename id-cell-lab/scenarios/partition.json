@@ -1,5 +1,6 @@
 {
   "name": "链路隔离与恢复：T_stale 触发后重新发现",
+  "covers": ["FR-038", "FR-004", "NFR-029"],
   "duration_ms": 9000,
   "seed": 3,
   "key": "idcell-lab-key",

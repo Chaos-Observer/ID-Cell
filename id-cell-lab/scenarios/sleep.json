@@ -1,5 +1,6 @@
 {
   "name": "休眠与唤醒：休眠期间不发布，唤醒后恢复",
+  "covers": ["FR-098", "FR-038"],
   "duration_ms": 7000,
   "seed": 5,
   "key": "idcell-lab-key",

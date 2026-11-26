@@ -1,5 +1,6 @@
 {
   "name": "星型拓扑：Wi-Fi 中心 AP 自动转发（两跳可达）",
+  "covers": [],
   "duration_ms": 8000,
   "seed": 51,
   "key": "idcell-lab-key",

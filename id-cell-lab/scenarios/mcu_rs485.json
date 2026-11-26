@@ -1,5 +1,6 @@
 {
   "name": "MCU 档位基准：RS-485 小帧、无分片、轮询被动应答",
+  "covers": ["NFR-020", "NFR-024", "NFR-054"],
   "profile": "mcu",
   "duration_ms": 20000,
   "seed": 61,

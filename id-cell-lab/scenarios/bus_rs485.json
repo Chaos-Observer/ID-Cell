@@ -1,5 +1,6 @@
 {
   "name": "RS-485 主从轮询总线：主站点名、从站应答",
+  "covers": ["SEC-048"],
   "duration_ms": 6000,
   "seed": 41,
   "key": "idcell-lab-key",

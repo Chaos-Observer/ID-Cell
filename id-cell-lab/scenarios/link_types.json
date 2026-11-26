@@ -1,5 +1,6 @@
 {
   "name": "链路类型：IPC 本机通道 + CAN 总线跨介质中继",
+  "covers": ["FR-101", "NFR-039"],
   "duration_ms": 4000,
   "seed": 29,
   "key": "idcell-lab-key",

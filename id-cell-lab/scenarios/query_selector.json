@@ -1,5 +1,6 @@
 {
   "name": "选择器查询：按索引区间筛选应答",
+  "covers": [],
   "duration_ms": 3000,
   "seed": 7,
   "key": "idcell-lab-key",

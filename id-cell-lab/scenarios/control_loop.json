@@ -1,5 +1,6 @@
 {
   "name": "控制器闭环：双温度聚合 + 风机联动",
+  "covers": [],
   "duration_ms": 12000,
   "seed": 42,
   "key": "idcell-lab-key",

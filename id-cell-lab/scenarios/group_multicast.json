@@ -1,5 +1,6 @@
 {
   "name": "组播：可靠组播应答与缺席判据（FR-070）",
+  "covers": ["FR-070"],
   "duration_ms": 3200,
   "seed": 21,
   "key": "idcell-lab-key",

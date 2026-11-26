@@ -82,6 +82,7 @@ fn main() -> ExitCode {
     let result = match args[0].as_str() {
         "run" => cmd_run(&args[1..]),
         "serve" => cmd_serve(&args[1..]),
+        "coverage" => cmd_coverage(&args[1..]),
         "-h" | "--help" | "help" => {
             usage();
             Ok(true)
@@ -112,8 +113,94 @@ fn usage() {
 
   idcell-lab serve <scenario.json> [--port 8787] [--speed 1]
       启动本地 Web 仿真控制台；画布为主界面，底部融合帧详情与介质传播。
+
+  idcell-lab coverage <scenarios_dir> [--spec <需求文档.html>]
+      汇总各场景 covers 字段，列出需求覆盖情况与未覆盖的需求编号。
 "
     );
+}
+
+/// 从文本中提取 FR-/NFR-/SEC- 加三位数字的需求编号（去重、排序）。
+fn extract_req_ids(text: &str) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let b = text.as_bytes();
+    for prefix in ["NFR-", "SEC-", "FR-"] {
+        let p = prefix.as_bytes();
+        let mut i = 0;
+        while i + p.len() + 3 <= b.len() {
+            let before_ok = i == 0 || !b[i - 1].is_ascii_alphanumeric();
+            if before_ok && &b[i..i + p.len()] == p {
+                let d = &b[i + p.len()..i + p.len() + 3];
+                let after = b.get(i + p.len() + 3).copied().unwrap_or(b' ');
+                if d.iter().all(u8::is_ascii_digit) && !after.is_ascii_digit() {
+                    out.insert(format!("{prefix}{}", std::str::from_utf8(d).unwrap()));
+                }
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+fn cmd_coverage(args: &[String]) -> Result<bool, String> {
+    let mut dir: Option<String> = None;
+    let mut spec: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--spec" => {
+                i += 1;
+                spec = Some(args.get(i).ok_or("--spec 缺少路径")?.clone());
+            }
+            flag if flag.starts_with("--") => return Err(format!("未知参数 {flag}")),
+            p => dir = Some(p.to_string()),
+        }
+        i += 1;
+    }
+    let dir = dir.ok_or("缺少场景目录")?;
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .map_err(|e| format!("读取目录 {dir} 失败：{e}"))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    files.sort();
+
+    let mut covered = std::collections::BTreeMap::<String, Vec<String>>::new();
+    let mut self_test = Vec::new();
+    println!("场景 ↔ 需求对照（{} 个场景）\n", files.len());
+    for path in &files {
+        let sc = Scenario::load(path)?;
+        let file = path.file_stem().unwrap().to_string_lossy().to_string();
+        if sc.covers.is_empty() {
+            self_test.push(file.clone());
+        } else {
+            println!("  {:<20} {}", file, sc.covers.join(", "));
+        }
+        for id in &sc.covers {
+            covered.entry(id.clone()).or_default().push(file.clone());
+        }
+    }
+    println!("\n仿真器自测（未关联需求）：{}", self_test.join(", "));
+
+    if let Some(spec) = spec {
+        let text = std::fs::read_to_string(&spec).map_err(|e| format!("读取需求文档失败：{e}"))?;
+        let all = extract_req_ids(&text);
+        let unknown: Vec<_> = covered.keys().filter(|k| !all.contains(*k)).cloned().collect();
+        let missing: Vec<_> = all.iter().filter(|k| !covered.contains_key(*k)).cloned().collect();
+        for group in ["FR-", "NFR-", "SEC-"] {
+            let total = all.iter().filter(|k| k.starts_with(group)).count();
+            let hit = covered.keys().filter(|k| k.starts_with(group) && all.contains(*k)).count();
+            println!("{:<4} 覆盖 {hit}/{total}", group.trim_end_matches('-'));
+        }
+        println!("\n未覆盖（{} 条）：\n  {}", missing.len(), missing.join(" "));
+        if !unknown.is_empty() {
+            println!("\n错误：covers 引用了需求文档中不存在的编号：{}", unknown.join(", "));
+            return Ok(false);
+        }
+    } else {
+        println!("已覆盖需求 {} 条（加 --spec 可对比需求文档）", covered.len());
+    }
+    Ok(true)
 }
 
 fn cmd_run(args: &[String]) -> Result<bool, String> {

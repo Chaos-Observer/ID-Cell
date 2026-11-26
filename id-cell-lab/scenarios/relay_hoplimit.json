@@ -1,5 +1,6 @@
 {
   "name": "中继跳数限制：HOP_LIMIT 耗尽不转发",
+  "covers": ["FR-101", "FR-097"],
   "duration_ms": 3000,
   "seed": 13,
   "key": "idcell-lab-key",

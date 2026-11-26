@@ -1,5 +1,6 @@
 {
   "name": "交换式拓扑：以太网交换机存储转发（两跳可达）",
+  "covers": [],
   "duration_ms": 8000,
   "seed": 52,
   "key": "idcell-lab-key",

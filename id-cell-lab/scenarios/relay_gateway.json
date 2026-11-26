@@ -1,5 +1,6 @@
 {
   "name": "网关中继：A—GW—B 跨跳查询",
+  "covers": ["FR-101"],
   "duration_ms": 4000,
   "seed": 11,
   "key": "idcell-lab-key",

@@ -1,5 +1,6 @@
 {
   "name": "入网配网：PROVISION 变更组归属并影响组播成员（SEC-025）",
+  "covers": ["SEC-025", "FR-070"],
   "duration_ms": 5000,
   "seed": 53,
   "key": "idcell-lab-key",

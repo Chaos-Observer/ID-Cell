@@ -1,5 +1,6 @@
 {
   "name": "执行器行程与设备状态机：风阀缓慢开启",
+  "covers": [],
   "duration_ms": 12000,
   "seed": 44,
   "key": "idcell-lab-key",

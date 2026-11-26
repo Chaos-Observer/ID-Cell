@@ -1,5 +1,6 @@
 {
   "name": "能力语义：触发/保持/单位换算/失效安全",
+  "covers": ["FR-053", "FR-054", "SEC-040", "FR-040", "FR-046", "SEC-054"],
   "duration_ms": 8000,
   "seed": 53,
   "key": "idcell-lab-key",

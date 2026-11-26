@@ -1,5 +1,6 @@
 {
   "name": "快速重连：复用 binding_id 与公共描述缓存（FR-028）",
+  "covers": ["FR-028", "NFR-027"],
   "duration_ms": 12000,
   "seed": 7,
   "key": "idcell-lab-key",

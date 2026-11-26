@@ -1,5 +1,6 @@
 {
   "name": "有损链路：5% 丢包 + 2% 重复 + 3% 重排",
+  "covers": ["NFR-031", "NFR-026"],
   "duration_ms": 6000,
   "seed": 7,
   "key": "idcell-lab-key",

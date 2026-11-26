@@ -1,5 +1,6 @@
 {
   "name": "链路级确认与有界重传：控制面丢包下 3 次内恢复（NFR-026）",
+  "covers": ["NFR-026"],
   "duration_ms": 6000,
   "seed": 23,
   "key": "idcell-lab-key",

@@ -1,5 +1,6 @@
 {
   "name": "窄带 BLE：128 kbps 链路下的周期发布",
+  "covers": [],
   "duration_ms": 6000,
   "seed": 11,
   "key": "idcell-lab-key",

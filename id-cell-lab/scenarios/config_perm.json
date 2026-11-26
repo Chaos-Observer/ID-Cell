@@ -1,5 +1,6 @@
 {
   "name": "CONFIG 权限：E_PERM 拒绝且不影响既有契约（FR-065）",
+  "covers": ["FR-065", "FR-024", "SEC-025"],
   "duration_ms": 2600,
   "seed": 23,
   "key": "idcell-lab-key",

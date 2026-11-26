@@ -1,5 +1,6 @@
 {
   "name": "理想链路：一杯恒温水的传感器与 App",
+  "covers": ["FR-001", "FR-011", "FR-016", "FR-027"],
   "duration_ms": 4000,
   "seed": 42,
   "key": "idcell-lab-key",

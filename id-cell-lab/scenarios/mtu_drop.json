@@ -1,5 +1,6 @@
 {
   "name": "LoRa MTU 不足：控制帧被链路丢弃，管道无法建立",
+  "covers": ["FR-090", "SEC-066"],
   "duration_ms": 4000,
   "seed": 5,
   "key": "idcell-lab-key",

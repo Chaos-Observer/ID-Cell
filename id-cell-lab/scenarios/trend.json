@@ -1,5 +1,6 @@
 {
   "name": "计算规则与历史趋势：死区、确认延时、历史缓存",
+  "covers": [],
   "duration_ms": 6000,
   "seed": 47,
   "key": "idcell-lab-key",

@@ -1,5 +1,6 @@
 {
   "name": "描述符分片：超过单帧容量时按片传输并整体校验（FR-008/SEC-026）",
+  "covers": ["FR-008", "SEC-026", "FR-006"],
   "duration_ms": 3000,
   "seed": 41,
   "key": "idcell-lab-key",
