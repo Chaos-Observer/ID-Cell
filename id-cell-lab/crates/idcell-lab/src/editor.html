@@ -1563,6 +1563,8 @@ function renderMonitor() {
     ["自听回显", m.bus_echoes ?? 0],
     ["介质传播", m.medium_count ?? 0],
     ["介质被拦", m.medium_drops ?? 0],
+    ["控制/数据排队", `${m.plane_wait_control_ms ?? 0}/${m.plane_wait_data_ms ?? 0}ms`],
+    ["控制最长等待", `${m.plane_wait_control_max_ms ?? 0}ms`],
     ["校验 错/警", `${d.validation?.errors ?? 0}/${d.validation?.warns ?? 0}`],
     ["RAM/Flash 预算", `${(d.validation?.ram_kb ?? 0).toFixed(1)}/${(d.validation?.flash_kb ?? 0).toFixed(1)}KB`],
     ["绑定成功", sum("binds_ok")], ["重连复用", sum("resumes_ok")], ["组播缺席", sum("group_missing")], ["描述重组", sum("desc_reassemble_ok")], ["链路重传", m.link_retx ?? 0], ["入网", sum("provision_ok")], ["命令完成", sum("done_rx")], ["命令失败", sum("done_errors")], ["配置拒绝", sum("config_rejects")], ["写拒绝", sum("writes_rejected")], ["查询", sum("queries_sent")]

@@ -28,6 +28,8 @@ struct BusWait {    /// 仲裁键：数值越小优先级越高。
     fseq: u16,
     /// 原始源的关联 ID，重发时保持不变。
     trace: u32,
+    /// 是否为 CAN 仲裁队列（决定介质记录里的结果与统计口径）。
+    can: bool,
     tx_ms: u64,
     /// 链路基础时延（不含排队与发送）。
     base_delay: u64,
@@ -87,6 +89,13 @@ fn trace_of(frame: &Frame) -> u32 {
     h ^ (frame.seq as u32).wrapping_mul(0x85EB_CA6B) ^ frame.frame_type as u32
 }
 
+/// 数据面帧：周期事件与查询应答属于批量数据，其余（发现/绑定/配置/ACK…）都算控制面。
+fn is_data_frame(ft: u8) -> bool {
+    matches!(ft, ftype::EVENT | ftype::REPLY)
+}
+
+const BUS_QUEUE_CAP: usize = 512;
+
 #[derive(Debug, Clone)]
 struct Pending {
     at: u64,
@@ -142,6 +151,14 @@ pub struct Metrics {
     pub unicast_hops: u64,
     /// 介质层被拦下的帧数（隔离/MTU/丢包/轮询拒绝）。
     pub medium_drops: u64,
+    /// 控制面帧在总线队列里的累计等待（ms）。
+    pub plane_wait_control_ms: u64,
+    /// 单条控制面帧的最长等待（ms），用于判断是否被数据面顶住。
+    pub plane_wait_control_max_ms: u64,
+    /// 数据面帧在总线队列里的累计等待（ms）。
+    pub plane_wait_data_ms: u64,
+    /// 总线队列溢出被丢弃的帧数。
+    pub bus_queue_drops: u64,
 }
 
 /// 链路确认时延与重传上限（NFR-026：控制面帧 3 次重传内成功）。
@@ -1029,6 +1046,7 @@ impl World {
                     ftype: ft,
                     fseq: frame.seq,
                     trace: trace_of(frame),
+                    can: true,
                     tx_ms,
                     base_delay: delay,
                     queued_at: now,
@@ -1045,12 +1063,68 @@ impl World {
                 });
                 return Some(HopPlan::Queued);
             }
-            // RS-485 半双工：帧间静默 + 收发转向 + 发送方自听。
-            let mut start = now;
-            let free = self.bus_serial.get(&bus).copied().unwrap_or(0);
-            if free > now {
-                start = free + cfg.inter_frame_ms as u64;
+            // RS-485 半双工：整段总线串行复用；控制面优先于数据面。
+            // 总线忙或已有排队时进入统一队列，由 BusRelease 依次调度，
+            // 这样控制帧不会被一串周期数据帧堵在后面。
+            let busy = self.bus_busy_until.get(&bus).copied().unwrap_or(0) > now
+                || self
+                    .bus_arb
+                    .get(&bus)
+                    .map(|q| !q.is_empty())
+                    .unwrap_or(false);
+            let plane: u32 = if is_data_frame(ft) { 1 } else { 0 };
+            if busy {
+                let full = self
+                    .bus_arb
+                    .get(&bus)
+                    .map(|q| q.len() >= BUS_QUEUE_CAP)
+                    .unwrap_or(false);
+                self.metrics.bus_deferrals += 1;
+                if full {
+                    self.metrics.bus_queue_drops += 1;
+                    self.record_drop_medium(a, b, frame, bytes, &cfg.media, "queue_full");
+                    self.trace.push(TraceEntry::new(
+                        self.now_ms,
+                        "bus_queue_full",
+                        &from_name,
+                        &to_name,
+                        ftype::name(ft),
+                        format!("总线队列已满（{BUS_QUEUE_CAP} 帧），帧被丢弃"),
+                    ));
+                    return None;
+                }
+                let order = self.seq;
+                self.seq += 1;
+                self.bus_arb.entry(bus).or_default().push(BusWait {
+                    arb: plane,
+                    order,
+                    from: a,
+                    to: b,
+                    bytes: bytes.to_vec(),
+                    ftype: ft,
+                    fseq: frame.seq,
+                    trace: trace_of(frame),
+                    can: false,
+                    tx_ms,
+                    base_delay: delay,
+                    queued_at: now,
+                });
+                self.trace.push(TraceEntry {
+                    t_ms: now,
+                    kind: "bus_queue".into(),
+                    from: from_name,
+                    to: to_name,
+                    ftype: ftype::name(ft).into(),
+                    seq: frame.seq,
+                    trace: trace_of(frame),
+                    detail: format!(
+                        "进入总线队列（{}面）",
+                        if plane == 0 { "控制" } else { "数据" }
+                    ),
+                });
+                return Some(HopPlan::Queued);
             }
+            let mut start = now;
             if let Some(prev) = self.bus_last_tx.get(&bus).copied() {
                 if prev != a && cfg.turnaround_ms > 0 {
                     start += cfg.turnaround_ms as u64;
@@ -1088,6 +1162,8 @@ impl World {
                 Some(bus),
                 b,
             );
+            // 传输结束后排一次释放事件：排队帧在此刻继续调度。
+            self.push_event(end, Event::BusRelease(bus));
             return Some(HopPlan::Delay(delay + queued + tx_ms));
         }
         // 交换式/星型中心：每跳叠加存储转发时延。
@@ -1165,18 +1241,46 @@ impl World {
         (class << 24) | ((pri & 0xFF) << 16) | (did & 0xFFFF)
     }
 
-    /// 总线一次传输结束：按仲裁优先级取出下一个等待帧继续发送。
+    /// 总线一次传输结束：取出下一个等待帧继续发送。
+    /// CAN 按仲裁键排序；其它共享总线按「控制面优先、同级先到先发」。
     fn bus_release(&mut self, bus: usize) {
         let Some(wait) = self.pop_bus_wait(bus) else {
             return;
         };
         let now = self.now_ms;
-        let end = now + wait.tx_ms;
+        let (cfg, _) = self.link_config(wait.from, wait.to);
+        let mut start = now;
+        if wait.can {
+            self.metrics.bus_arb_won += 1;
+        } else {
+            // 半双工：帧间静默 + 收发转向 + 发送方自听。
+            start += cfg.inter_frame_ms as u64;
+            if let Some(prev) = self.bus_last_tx.get(&bus).copied() {
+                if prev != wait.from && cfg.turnaround_ms > 0 {
+                    start += cfg.turnaround_ms as u64;
+                    self.metrics.bus_turnarounds += 1;
+                }
+            }
+            if cfg.echo {
+                self.metrics.bus_echoes += 1;
+            }
+        }
+        let waited = start.saturating_sub(wait.queued_at);
+        self.metrics.link_queue_ms += start.saturating_sub(now);
+        self.metrics.bus_wait_ms += waited;
+        if !wait.can {
+            if wait.arb == 0 {
+                self.metrics.plane_wait_control_ms += waited;
+                self.metrics.plane_wait_control_max_ms =
+                    self.metrics.plane_wait_control_max_ms.max(waited);
+            } else {
+                self.metrics.plane_wait_data_ms += waited;
+            }
+        }
+        let end = start + wait.tx_ms;
         self.bus_busy_until.insert(bus, end);
         self.bus_serial.insert(bus, end);
         self.bus_last_tx.insert(bus, wait.from);
-        self.metrics.bus_arb_won += 1;
-        self.metrics.bus_wait_ms += now.saturating_sub(wait.queued_at);
         self.metrics.bus_busy_ms += wait.tx_ms;
         if let Some(li) = self.link_index(wait.from, wait.to) {
             self.links[li].busy_ms += wait.tx_ms;
@@ -1185,9 +1289,8 @@ impl World {
         let to_name = self.devices[wait.to].name.clone();
         let media = self.bus_media(bus);
         self.count_tx(wait.from, wait.to, wait.bytes.len(), wait.ftype);
-        let waited = now.saturating_sub(wait.queued_at);
         self.record_medium(
-            now,
+            start,
             &media,
             true,
             &from_name,
@@ -1199,19 +1302,29 @@ impl World {
             wait.arb,
             waited,
             wait.tx_ms,
-            "arb_won",
+            if wait.can { "arb_won" } else { "ok" },
             Some(bus),
             wait.to,
         );
+        let kind = if wait.can { "bus_arb_grant" } else { "bus_grant" };
+        let detail = if wait.can {
+            format!("仲裁 ID 0x{:X} 获得总线，排队 {} ms", wait.arb, waited)
+        } else {
+            format!(
+                "总线调度放行（{}面），排队 {} ms",
+                if wait.arb == 0 { "控制" } else { "数据" },
+                waited
+            )
+        };
         self.trace.push(TraceEntry {
-            t_ms: now,
-            kind: "bus_arb_grant".into(),
+            t_ms: start,
+            kind: kind.into(),
             from: from_name,
             to: to_name,
             ftype: ftype::name(wait.ftype).into(),
             seq: wait.fseq,
             trace: wait.trace,
-            detail: format!("仲裁 ID 0x{:X} 获得总线，排队 {} ms", wait.arb, waited),
+            detail,
         });
         self.push_event(
             end + wait.base_delay,
@@ -2762,7 +2875,7 @@ impl Snapshot {
         ));
         s.push_str("\"metrics\":{");
         s.push_str(&format!(
-            "\"frames_tx\":{},\"frames_rx\":{},\"bytes_tx\":{},\"bytes_rx\":{},\"drops\":{},\"duplicated\":{},\"crc_errors\":{},\"latency_samples\":{},\"avg_latency_ms\":{},\"max_latency_ms\":{},\"p50_latency_ms\":{},\"p95_latency_ms\":{},\"p99_latency_ms\":{},\"jitter_ms\":{},\"throughput_kbps\":{},\"queue_ms\":{},\"link_retx\":{},\"link_acks\":{},\"link_drops\":{},\"bus_contention\":{},\"bus_deferrals\":{},\"bus_poll_drops\":{},\"bus_busy_ms\":{},\"bus_arb_won\":{},\"bus_arb_lost\":{},\"bus_wait_ms\":{},\"bus_turnarounds\":{},\"bus_echoes\":{},\"switched_hops\":{},\"unicast_hops\":{},\"medium_count\":{},\"medium_drops\":{}",
+            "\"frames_tx\":{},\"frames_rx\":{},\"bytes_tx\":{},\"bytes_rx\":{},\"drops\":{},\"duplicated\":{},\"crc_errors\":{},\"latency_samples\":{},\"avg_latency_ms\":{},\"max_latency_ms\":{},\"p50_latency_ms\":{},\"p95_latency_ms\":{},\"p99_latency_ms\":{},\"jitter_ms\":{},\"throughput_kbps\":{},\"queue_ms\":{},\"link_retx\":{},\"link_acks\":{},\"link_drops\":{},\"bus_contention\":{},\"bus_deferrals\":{},\"bus_poll_drops\":{},\"bus_busy_ms\":{},\"bus_arb_won\":{},\"bus_arb_lost\":{},\"bus_wait_ms\":{},\"bus_turnarounds\":{},\"bus_echoes\":{},\"switched_hops\":{},\"unicast_hops\":{},\"medium_count\":{},\"medium_drops\":{},\"plane_wait_control_ms\":{},\"plane_wait_control_max_ms\":{},\"plane_wait_data_ms\":{},\"bus_queue_drops\":{}",
             self.metrics.frames_tx,
             self.metrics.frames_rx,
             self.metrics.bytes_tx,
@@ -2794,7 +2907,11 @@ impl Snapshot {
             self.metrics.switched_hops,
             self.metrics.unicast_hops,
             self.medium_total,
-            self.metrics.medium_drops
+            self.metrics.medium_drops,
+            self.metrics.plane_wait_control_ms,
+            self.metrics.plane_wait_control_max_ms,
+            self.metrics.plane_wait_data_ms,
+            self.metrics.bus_queue_drops
         ));
         s.push_str("},\"devices\":[");
         for (i, d) in self.devices.iter().enumerate() {

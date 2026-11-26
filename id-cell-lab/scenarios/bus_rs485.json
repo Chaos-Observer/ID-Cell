@@ -63,6 +63,9 @@
     { "kind": "bus_busy_ms", "op": ">=", "value": 10, "description": "总线被实际占用" },
     { "kind": "bus_turnarounds", "op": ">=", "value": 1, "description": "主从应答发生收发转向" },
     { "kind": "bus_echoes", "op": ">=", "value": 10, "description": "发送方在介质上自听（半双工回显）" },
-    { "kind": "medium_count", "op": ">=", "value": 10, "description": "介质传播记录可见" }
+    { "kind": "medium_count", "op": ">=", "value": 10, "description": "介质传播记录可见" },
+    { "kind": "plane_wait_data_ms", "op": ">=", "value": 1, "description": "数据面帧在总线队列中真实排队" },
+    { "kind": "plane_wait_control_max_ms", "op": "<=", "value": 200, "description": "单条控制帧等待不超过 200ms（不被数据面顶住）" },
+    { "kind": "bus_queue_drops", "op": "==", "value": 0, "description": "总线队列未溢出" }
   ]
 }
