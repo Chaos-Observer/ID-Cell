@@ -636,6 +636,7 @@ impl World {
             to: to_label,
             ftype: ftype::name(ft).to_string(),
             seq,
+            trace: trace_of(&frame),
             len: bytes.len(),
             hex,
         });
@@ -2651,6 +2652,8 @@ pub struct FrameView {
     pub to: String,
     pub ftype: String,
     pub seq: u16,
+    /// 帧关联 ID，与 trace / 介质传播记录保持一致。
+    pub trace: u32,
     pub len: usize,
     /// 整帧十六进制（含 SYNC/CRC/TRAILER），用于面板帧详情
     pub hex: String,
@@ -2659,12 +2662,13 @@ pub struct FrameView {
 impl FrameView {
     fn to_json(&self) -> String {
         format!(
-            "{{\"t\":{},\"from\":\"{}\",\"to\":\"{}\",\"type\":\"{}\",\"seq\":{},\"len\":{},\"hex\":\"{}\"}}",
+            "{{\"t\":{},\"from\":\"{}\",\"to\":\"{}\",\"type\":\"{}\",\"seq\":{},\"trace\":{},\"len\":{},\"hex\":\"{}\"}}",
             self.t_ms,
             json_escape(&self.from),
             json_escape(&self.to),
             json_escape(&self.ftype),
             self.seq,
+            self.trace,
             self.len,
             self.hex
         )

@@ -230,6 +230,9 @@
   .mon-line .t { color: #52627a; display: inline-block; width: 52px; }
   .mon-line .ty { color: var(--warn); display: inline-block; width: 74px; }
   .mon-line .f { color: var(--accent); }
+  .mon-line[data-tr2] { cursor: pointer; }
+  .mon-line[data-tr2]:hover { background: var(--panel2); }
+  .tr-link { color: var(--accent); text-decoration: underline; cursor: pointer; }
   .mon-filter {
     display: flex; align-items: center; gap: 8px;
     padding: 5px 0 7px; border-bottom: 1px solid var(--line);
@@ -579,6 +582,12 @@ function applyTraceFilter(box) {
   box.querySelectorAll(".mon-line[data-tr]").forEach(el => {
     el.style.display = !q || (el.dataset.tr || "").includes(q) ? "" : "none";
   });
+}
+
+/// 从帧/介质行跳到事件页并锁定同一条 trace。
+function jumpToTrace(hex) {
+  monTraceQ = (hex || "").toUpperCase();
+  setMonTab("trace");
 }
 let particles = [];
 let seenFrames = new Set();
@@ -1499,11 +1508,12 @@ function renderMonitor() {
     const rows = (d.frames || []).slice().reverse();
     box.innerHTML = rows.length ? rows.map(f => {
       const k = `${f.t}-${f.seq}-${f.from}`;
+      const tr = f.trace ? Number(f.trace).toString(16).toUpperCase().padStart(8, "0") : "";
       return `<div class="mon-frame" data-fk="${k}">
           <span class="t">${f.t}</span>
           <span class="ty">${esc(f.type)}</span>
           <span class="f">${esc(f.from)} → ${esc(f.to)}</span>
-          <span>${f.len}B</span>
+          <span>${tr ? `<a class="tr-link" data-tr2="${tr}">T${tr}</a> · ` : ""}${f.len}B</span>
         </div>` + (monExpanded.has(k) ? `<div class="mon-hex">${esc(monDecode(f.hex || ""))}</div>` : "");
     }).join("") : '<div class="dim">暂无帧</div>';
     box.querySelectorAll(".mon-frame").forEach(el => {
@@ -1513,6 +1523,12 @@ function renderMonitor() {
         renderMonitor();
       };
     });
+    box.querySelectorAll(".tr-link").forEach(el => {
+      el.onclick = ev => {
+        ev.stopPropagation();
+        jumpToTrace(el.dataset.tr2);
+      };
+    });
     return;
   }
 
@@ -1520,14 +1536,18 @@ function renderMonitor() {
     const rows = (d.medium || []).slice().reverse();
     box.innerHTML = rows.length ? rows.map(x => {
       const bad = x.result !== "ok" && x.result !== "arb_won";
+      const tr = x.trace ? Number(x.trace).toString(16).toUpperCase().padStart(8, "0") : "";
       return `
-      <div class="mon-line">
+      <div class="mon-line"${tr ? ` data-tr2="${tr}" title="点击查看该帧在每一跳的事件"` : ""}>
         <span class="t">${x.t}</span>
         <span class="ty">${x.bus ? "总线" : "链路"}</span>
         <span class="f">${esc(x.media)} ${esc(x.from)}→${esc(x.to)}</span>
-        <span${bad ? ' style="color:var(--err)"' : ""}>${x.trace ? "T" + Number(x.trace).toString(16).toUpperCase().padStart(8, "0") + " · " : ""}${esc(x.type)} #${x.seq} · ${x.len}B${bad ? " · " + esc(x.result) : ""} · 等 ${x.wait_ms}ms · 占 ${x.tx_ms}ms${x.arb ? " · 仲裁 0x" + Number(x.arb).toString(16).toUpperCase() : ""} · 听到 ${esc(x.heard)}</span>
+        <span${bad ? ' style="color:var(--err)"' : ""}>${tr ? "T" + tr + " · " : ""}${esc(x.type)} #${x.seq} · ${x.len}B${bad ? " · " + esc(x.result) : ""} · 等 ${x.wait_ms}ms · 占 ${x.tx_ms}ms${x.arb ? " · 仲裁 0x" + Number(x.arb).toString(16).toUpperCase() : ""} · 听到 ${esc(x.heard)}</span>
       </div>`;
     }).join("") : '<div class="dim">暂无介质传播</div>';
+    box.querySelectorAll(".mon-line[data-tr2]").forEach(el => {
+      el.onclick = () => jumpToTrace(el.dataset.tr2);
+    });
     return;
   }
 
