@@ -104,6 +104,7 @@ fn counter(world: &World, kind: &str) -> Option<u64> {
         "switched_hops" => world.metrics.switched_hops,
         "unicast_hops" => world.metrics.unicast_hops,
         "medium_count" => world.medium_total(),
+        "medium_drops" => world.metrics.medium_drops,
         "validation_errors" => world.validation_errors,
         "validation_warns" => world.validation_warns,
         "actuator_moves" => world.total_actuator_moves(),

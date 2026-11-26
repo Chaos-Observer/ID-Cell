@@ -38,6 +38,7 @@
   ],
   "asserts": [
     { "kind": "drops", "op": ">=", "value": 1, "description": "超过 51 B MTU 的帧被链路丢弃" },
+    { "kind": "medium_drops", "op": ">=", "value": 1, "description": "介质层记录到被拦下的帧（可定位丢在哪条链路）" },
     { "kind": "binds_ok", "op": "==", "value": 0, "tolerance": 0.0, "description": "MTU 不足导致绑定无法完成" }
   ]
 }

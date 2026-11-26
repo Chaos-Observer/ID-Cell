@@ -17,8 +17,7 @@ enum HopPlan {
 
 /// CAN 总线上等待仲裁的一帧。
 #[derive(Debug, Clone)]
-struct BusWait {
-    /// 仲裁键：数值越小优先级越高。
+struct BusWait {    /// 仲裁键：数值越小优先级越高。
     arb: u32,
     /// 入队顺序，用于同优先级先到先发。
     order: u64,
@@ -27,6 +26,8 @@ struct BusWait {
     bytes: Vec<u8>,
     ftype: u8,
     fseq: u16,
+    /// 原始源的关联 ID，重发时保持不变。
+    trace: u32,
     tx_ms: u64,
     /// 链路基础时延（不含排队与发送）。
     base_delay: u64,
@@ -79,6 +80,14 @@ enum Event {
     BusRelease(usize),
 }
 
+/// 帧关联 ID：由源 DID、帧序号与帧类型派生。
+/// 中继转发的帧保留原 src/seq，因此每一跳都能算出同一个值，无需扩展线上格式。
+fn trace_of(frame: &Frame) -> u32 {
+    let h = (frame.src.to_u64() as u32).wrapping_mul(0x9E37_79B1);
+    h ^ (frame.seq as u32).wrapping_mul(0x85EB_CA6B) ^ frame.frame_type as u32
+}
+
+#[derive(Debug, Clone)]
 struct Pending {
     at: u64,
     seq: u64,
@@ -131,6 +140,8 @@ pub struct Metrics {
     pub switched_hops: u64,
     /// 单播累计链路跳数（直连 1 跳，中继按跳累加）。
     pub unicast_hops: u64,
+    /// 介质层被拦下的帧数（隔离/MTU/丢包/轮询拒绝）。
+    pub medium_drops: u64,
 }
 
 /// 链路确认时延与重传上限（NFR-026：控制面帧 3 次重传内成功）。
@@ -733,6 +744,7 @@ impl World {
             to: to_name,
             ftype: ftype::name(ft).into(),
             seq: frame.seq,
+            trace: trace_of(frame),
             detail: format!("{} B，链路时延 {} ms", bytes.len(), delay),
         });
         self.push_event(
@@ -789,6 +801,7 @@ impl World {
                 to: to_name,
                 ftype: ftype::name(frame.frame_type).into(),
                 seq: frame.seq,
+                trace: trace_of(frame),
                 detail: format!("{} B，中继跳时延 {} ms", bytes.len(), delay),
             });
             total += delay;
@@ -824,6 +837,7 @@ impl World {
         let (cfg, partitioned) = self.link_config(a, b);
         if partitioned {
             self.count_drop(a, b);
+            self.record_drop_medium(a, b, frame, bytes, &cfg.media, "partitioned");
             self.trace.push(TraceEntry::new(
                 self.now_ms,
                 "drop",
@@ -845,6 +859,7 @@ impl World {
         };
         if len > frame_limit {
             self.count_drop(a, b);
+            self.record_drop_medium(a, b, frame, bytes, &cfg.media, "mtu_drop");
             self.trace.push(TraceEntry::new(
                 self.now_ms,
                 "drop",
@@ -862,6 +877,7 @@ impl World {
         }
         if self.rng.chance_ppm(cfg.loss_ppm) {
             self.count_drop(a, b);
+            self.record_drop_medium(a, b, frame, bytes, &cfg.media, "lost");
             self.trace.push(TraceEntry::new(
                 self.now_ms,
                 "drop",
@@ -930,6 +946,7 @@ impl World {
                         < self.now_ms
                 {
                     self.metrics.bus_poll_drops += 1;
+                    self.record_drop_medium(a, b, frame, bytes, &cfg.media, "poll_reject");
                     self.trace.push(TraceEntry::new(
                         self.now_ms,
                         "bus_poll",
@@ -970,6 +987,7 @@ impl World {
                         &to_name,
                         ft,
                         frame.seq,
+                        trace_of(frame),
                         len,
                         arb,
                         0,
@@ -1009,6 +1027,7 @@ impl World {
                     bytes: bytes.to_vec(),
                     ftype: ft,
                     fseq: frame.seq,
+                    trace: trace_of(frame),
                     tx_ms,
                     base_delay: delay,
                     queued_at: now,
@@ -1020,6 +1039,7 @@ impl World {
                     to: to_name,
                     ftype: ftype::name(ft).into(),
                     seq: frame.seq,
+                    trace: trace_of(frame),
                     detail: format!("仲裁 ID 0x{arb:X} 等待总线（本轮 {} 帧让行）", lost),
                 });
                 return Some(HopPlan::Queued);
@@ -1058,6 +1078,7 @@ impl World {
                 &to_name,
                 ft,
                 frame.seq,
+                trace_of(frame),
                 len,
                 0,
                 queued,
@@ -1088,6 +1109,7 @@ impl World {
                 &to_name,
                 ft,
                 frame.seq,
+                trace_of(frame),
                 len,
                 0,
                 queued,
@@ -1105,6 +1127,7 @@ impl World {
                 &to_name,
                 ft,
                 frame.seq,
+                trace_of(frame),
                 len,
                 0,
                 0,
@@ -1170,6 +1193,7 @@ impl World {
             &to_name,
             wait.ftype,
             wait.fseq,
+            wait.trace,
             wait.bytes.len(),
             wait.arb,
             waited,
@@ -1185,6 +1209,7 @@ impl World {
             to: to_name,
             ftype: ftype::name(wait.ftype).into(),
             seq: wait.fseq,
+            trace: wait.trace,
             detail: format!("仲裁 ID 0x{:X} 获得总线，排队 {} ms", wait.arb, waited),
         });
         self.push_event(
@@ -1225,6 +1250,43 @@ impl World {
     }
 
     /// 记录一条介质传播：谁在何时、通过什么介质、发给了谁、哪些设备听得到。
+    /// 记录一次“没能上介质”的尝试，便于在面板里看到帧在哪里被拦下。
+    fn record_drop_medium(
+        &mut self,
+        a: usize,
+        b: usize,
+        frame: &Frame,
+        bytes: &[u8],
+        media: &str,
+        result: &str,
+    ) {
+        let from_name = self.devices[a].name.clone();
+        let to_name = self.devices[b].name.clone();
+        let bus_id = if is_bus_media(media) {
+            let map = self.bus_domains();
+            map.get(&b).copied()
+        } else {
+            None
+        };
+        self.record_medium(
+            self.now_ms,
+            media,
+            bus_id.is_some(),
+            &from_name,
+            &to_name,
+            frame.frame_type,
+            frame.seq,
+            trace_of(frame),
+            bytes.len(),
+            0,
+            0,
+            0,
+            result,
+            bus_id,
+            b,
+        );
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn record_medium(
         &mut self,
@@ -1235,6 +1297,7 @@ impl World {
         to: &str,
         ft: u8,
         seq: u16,
+        trace: u32,
         len: usize,
         arb: u32,
         wait_ms: u64,
@@ -1271,6 +1334,7 @@ impl World {
             to: to.to_string(),
             ftype: ftype::name(ft).to_string(),
             seq,
+            trace,
             len,
             arb,
             wait_ms,
@@ -1279,6 +1343,9 @@ impl World {
             heard,
         });
         self.medium_total += 1;
+        if !matches!(result, "ok" | "arb_won") {
+            self.metrics.medium_drops += 1;
+        }
     }
 
     fn count_drop(&mut self, a: usize, b: usize) {
@@ -1431,6 +1498,7 @@ impl World {
                     to: name,
                     ftype: ftype::name(frame.frame_type).into(),
                     seq: frame.seq,
+                    trace: trace_of(&frame),
                     detail: format!("{} B", bytes.len()),
                 });
                 let is_flood = frame.dst.is_broadcast()
@@ -2637,6 +2705,8 @@ pub struct MediumView {
     pub to: String,
     pub ftype: String,
     pub seq: u16,
+    /// 帧关联 ID：中继多跳时保持不变，可据此串起整条路径。
+    pub trace: u32,
     pub len: usize,
     /// CAN 仲裁键（越低优先级越高）；非 CAN 为 0。
     pub arb: u32,
@@ -2644,7 +2714,7 @@ pub struct MediumView {
     pub wait_ms: u64,
     /// 介质占用时长。
     pub tx_ms: u64,
-    /// ok / arb_won
+    /// ok / arb_won / drop / poll_reject
     pub result: String,
     /// 听得到该帧的设备列表（总线为整段，点对点为接收方）。
     pub heard: String,
@@ -2653,7 +2723,7 @@ pub struct MediumView {
 impl MediumView {
     fn to_json(&self) -> String {
         format!(
-            "{{\"t\":{},\"media\":\"{}\",\"bus\":{},\"from\":\"{}\",\"to\":\"{}\",\"type\":\"{}\",\"seq\":{},\"len\":{},\"arb\":{},\"wait_ms\":{},\"tx_ms\":{},\"result\":\"{}\",\"heard\":\"{}\"}}",
+            "{{\"t\":{},\"media\":\"{}\",\"bus\":{},\"from\":\"{}\",\"to\":\"{}\",\"type\":\"{}\",\"seq\":{},\"trace\":{},\"len\":{},\"arb\":{},\"wait_ms\":{},\"tx_ms\":{},\"result\":\"{}\",\"heard\":\"{}\"}}",
             self.t_ms,
             json_escape(&self.media),
             self.bus,
@@ -2661,6 +2731,7 @@ impl MediumView {
             json_escape(&self.to),
             json_escape(&self.ftype),
             self.seq,
+            self.trace,
             self.len,
             self.arb,
             self.wait_ms,
@@ -2687,7 +2758,7 @@ impl Snapshot {
         ));
         s.push_str("\"metrics\":{");
         s.push_str(&format!(
-            "\"frames_tx\":{},\"frames_rx\":{},\"bytes_tx\":{},\"bytes_rx\":{},\"drops\":{},\"duplicated\":{},\"crc_errors\":{},\"latency_samples\":{},\"avg_latency_ms\":{},\"max_latency_ms\":{},\"p50_latency_ms\":{},\"p95_latency_ms\":{},\"p99_latency_ms\":{},\"jitter_ms\":{},\"throughput_kbps\":{},\"queue_ms\":{},\"link_retx\":{},\"link_acks\":{},\"link_drops\":{},\"bus_contention\":{},\"bus_deferrals\":{},\"bus_poll_drops\":{},\"bus_busy_ms\":{},\"bus_arb_won\":{},\"bus_arb_lost\":{},\"bus_wait_ms\":{},\"bus_turnarounds\":{},\"bus_echoes\":{},\"switched_hops\":{},\"unicast_hops\":{},\"medium_count\":{}",
+            "\"frames_tx\":{},\"frames_rx\":{},\"bytes_tx\":{},\"bytes_rx\":{},\"drops\":{},\"duplicated\":{},\"crc_errors\":{},\"latency_samples\":{},\"avg_latency_ms\":{},\"max_latency_ms\":{},\"p50_latency_ms\":{},\"p95_latency_ms\":{},\"p99_latency_ms\":{},\"jitter_ms\":{},\"throughput_kbps\":{},\"queue_ms\":{},\"link_retx\":{},\"link_acks\":{},\"link_drops\":{},\"bus_contention\":{},\"bus_deferrals\":{},\"bus_poll_drops\":{},\"bus_busy_ms\":{},\"bus_arb_won\":{},\"bus_arb_lost\":{},\"bus_wait_ms\":{},\"bus_turnarounds\":{},\"bus_echoes\":{},\"switched_hops\":{},\"unicast_hops\":{},\"medium_count\":{},\"medium_drops\":{}",
             self.metrics.frames_tx,
             self.metrics.frames_rx,
             self.metrics.bytes_tx,
@@ -2718,7 +2789,8 @@ impl Snapshot {
             self.metrics.bus_echoes,
             self.metrics.switched_hops,
             self.metrics.unicast_hops,
-            self.medium_total
+            self.medium_total,
+            self.metrics.medium_drops
         ));
         s.push_str("},\"devices\":[");
         for (i, d) in self.devices.iter().enumerate() {

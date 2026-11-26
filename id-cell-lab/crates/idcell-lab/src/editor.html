@@ -230,6 +230,15 @@
   .mon-line .t { color: #52627a; display: inline-block; width: 52px; }
   .mon-line .ty { color: var(--warn); display: inline-block; width: 74px; }
   .mon-line .f { color: var(--accent); }
+  .mon-filter {
+    display: flex; align-items: center; gap: 8px;
+    padding: 5px 0 7px; border-bottom: 1px solid var(--line);
+  }
+  .mon-filter input {
+    flex: 0 0 260px; background: #0a1018; border: 1px solid var(--line);
+    border-radius: 5px; color: var(--text); font-family: var(--mono);
+    font-size: 10.5px; padding: 3px 7px;
+  }
   .mon-frame {
     font-family: var(--mono); font-size: 10.5px; padding: 3px 0;
     cursor: pointer; border-top: 1px solid var(--line);
@@ -562,6 +571,15 @@ let monTab = "overview";
 const monHist = { p50: [], p95: [], rate: [] };
 let monLastFrames = 0, monLastT = 0;
 const monExpanded = new Set();
+let monTraceQ = "";
+
+/// 按 trace 过滤事件行：值为空全部显示；否则只保留该 trace 的整条路径。
+function applyTraceFilter(box) {
+  const q = (monTraceQ || "").trim().toUpperCase().replace(/^T/, "").replace(/^0X/, "");
+  box.querySelectorAll(".mon-line[data-tr]").forEach(el => {
+    el.style.display = !q || (el.dataset.tr || "").includes(q) ? "" : "none";
+  });
+}
 let particles = [];
 let seenFrames = new Set();
 let prevDropped = new Map();
@@ -1460,13 +1478,20 @@ function renderMonitor() {
 
   if (monTab === "trace") {
     const rows = (d.trace || []).slice().reverse();
-    box.innerHTML = rows.length ? rows.map(t => `
-      <div class="mon-line">
+    box.innerHTML = `
+      <div class="mon-filter">
+        <input id="mon-trace-q" placeholder="按 trace 过滤，如 1A2B（留空显示全部）" value="${esc(monTraceQ)}">
+        <span class="dim">同一 trace 会出现在每一跳</span>
+      </div>` + (rows.length ? rows.map(t => `
+      <div class="mon-line" data-tr="${t.trace ? Number(t.trace).toString(16).toUpperCase() : ""}">
         <span class="t">${t.t}</span>
         <span class="ty">${esc(t.kind)}</span>
         <span class="f">${esc(t.from || "")}${t.to ? "→" + esc(t.to) : ""}</span>
-        <span>${esc(t.type || "")} ${esc(t.detail || "")}</span>
-      </div>`).join("") : '<div class="dim">暂无事件</div>';
+        <span>${t.trace ? "T" + Number(t.trace).toString(16).toUpperCase().padStart(8, "0") + " · " : ""}${esc(t.type || "")} ${esc(t.detail || "")}</span>
+      </div>`).join("") : '<div class="dim">暂无事件</div>');
+    const q = box.querySelector("#mon-trace-q");
+    q.oninput = () => { monTraceQ = q.value; applyTraceFilter(box); };
+    applyTraceFilter(box);
     return;
   }
 
@@ -1493,13 +1518,16 @@ function renderMonitor() {
 
   if (monTab === "medium") {
     const rows = (d.medium || []).slice().reverse();
-    box.innerHTML = rows.length ? rows.map(x => `
+    box.innerHTML = rows.length ? rows.map(x => {
+      const bad = x.result !== "ok" && x.result !== "arb_won";
+      return `
       <div class="mon-line">
         <span class="t">${x.t}</span>
         <span class="ty">${x.bus ? "总线" : "链路"}</span>
         <span class="f">${esc(x.media)} ${esc(x.from)}→${esc(x.to)}</span>
-        <span>${esc(x.type)} #${x.seq} · ${x.len}B · 等 ${x.wait_ms}ms · 占 ${x.tx_ms}ms${x.arb ? " · 仲裁 0x" + Number(x.arb).toString(16).toUpperCase() : ""} · 听到 ${esc(x.heard)}</span>
-      </div>`).join("") : '<div class="dim">暂无介质传播</div>';
+        <span${bad ? ' style="color:var(--err)"' : ""}>${x.trace ? "T" + Number(x.trace).toString(16).toUpperCase().padStart(8, "0") + " · " : ""}${esc(x.type)} #${x.seq} · ${x.len}B${bad ? " · " + esc(x.result) : ""} · 等 ${x.wait_ms}ms · 占 ${x.tx_ms}ms${x.arb ? " · 仲裁 0x" + Number(x.arb).toString(16).toUpperCase() : ""} · 听到 ${esc(x.heard)}</span>
+      </div>`;
+    }).join("") : '<div class="dim">暂无介质传播</div>';
     return;
   }
 
@@ -1514,6 +1542,7 @@ function renderMonitor() {
     ["半双工转向", m.bus_turnarounds ?? 0],
     ["自听回显", m.bus_echoes ?? 0],
     ["介质传播", m.medium_count ?? 0],
+    ["介质被拦", m.medium_drops ?? 0],
     ["校验 错/警", `${d.validation?.errors ?? 0}/${d.validation?.warns ?? 0}`],
     ["RAM/Flash 预算", `${(d.validation?.ram_kb ?? 0).toFixed(1)}/${(d.validation?.flash_kb ?? 0).toFixed(1)}KB`],
     ["绑定成功", sum("binds_ok")], ["重连复用", sum("resumes_ok")], ["组播缺席", sum("group_missing")], ["描述重组", sum("desc_reassemble_ok")], ["链路重传", m.link_retx ?? 0], ["入网", sum("provision_ok")], ["命令完成", sum("done_rx")], ["命令失败", sum("done_errors")], ["配置拒绝", sum("config_rejects")], ["写拒绝", sum("writes_rejected")], ["查询", sum("queries_sent")]

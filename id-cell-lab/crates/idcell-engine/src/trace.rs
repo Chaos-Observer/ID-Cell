@@ -8,6 +8,8 @@ pub struct TraceEntry {
     pub to: String,
     pub ftype: String,
     pub seq: u16,
+    /// 帧关联 ID：由源设备与帧序号派生，中继逐跳保持不变。
+    pub trace: u32,
     pub detail: String,
 }
 
@@ -20,19 +22,21 @@ impl TraceEntry {
             to: to.to_string(),
             ftype: ftype.to_string(),
             seq: 0,
+            trace: 0,
             detail,
         }
     }
 
     pub fn to_json(&self) -> String {
         format!(
-            "{{\"t\":{},\"kind\":\"{}\",\"from\":\"{}\",\"to\":\"{}\",\"type\":\"{}\",\"seq\":{},\"detail\":\"{}\"}}",
+            "{{\"t\":{},\"kind\":\"{}\",\"from\":\"{}\",\"to\":\"{}\",\"type\":\"{}\",\"seq\":{},\"trace\":{},\"detail\":\"{}\"}}",
             self.t_ms,
             json_escape(&self.kind),
             json_escape(&self.from),
             json_escape(&self.to),
             json_escape(&self.ftype),
             self.seq,
+            self.trace,
             json_escape(&self.detail)
         )
     }
