@@ -315,6 +315,8 @@ fn snapshot_json(sim: &Arc<Mutex<Sim>>) -> String {
 fn apply_scenario(sim: &Arc<Mutex<Sim>>, body: &[u8]) -> Result<String, String> {
     let text = std::str::from_utf8(body).map_err(|_| "请求体不是 UTF-8".to_string())?;
     let scenario = Scenario::parse(text)?;
+    // 画布提交的拓扑先过启动前校验，避免把跑不通的连线带进仿真。
+    scenario.validate().check()?;
     let devices = scenario.devices.len();
     let links = scenario.links.len();
     let mut guard = sim.lock().map_err(|_| "状态锁损坏".to_string())?;

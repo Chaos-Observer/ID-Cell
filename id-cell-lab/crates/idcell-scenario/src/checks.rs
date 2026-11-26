@@ -104,6 +104,8 @@ fn counter(world: &World, kind: &str) -> Option<u64> {
         "switched_hops" => world.metrics.switched_hops,
         "unicast_hops" => world.metrics.unicast_hops,
         "medium_count" => world.medium_total(),
+        "validation_errors" => world.validation_errors,
+        "validation_warns" => world.validation_warns,
         "actuator_moves" => world.total_actuator_moves(),
         "state_changes" => world.total_state_changes(),
         "alarms_raised" => world.total_alarms_raised(),
@@ -286,6 +288,15 @@ pub fn evaluate_one(world: &World, def: &AssertDef) -> AssertResult {
             let count = world.frame_type_count(name) as f64;
             result.passed = compare(&def.op, count, def.value, def.tolerance);
             result.detail = format!("帧 {name} 计数 {count} {} {}", def.op, def.value);
+        }
+        "budget_ram_kb" | "budget_flash_kb" => {
+            let actual = if kind == "budget_ram_kb" {
+                world.budget_ram_kb
+            } else {
+                world.budget_flash_kb
+            };
+            result.passed = compare(&def.op, actual, def.value, def.tolerance);
+            result.detail = format!("{kind}={actual:.1} {} {}", def.op, def.value);
         }
         other => {
             let Some(actual) = counter(world, other) else {

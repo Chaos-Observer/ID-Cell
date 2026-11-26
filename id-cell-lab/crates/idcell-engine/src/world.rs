@@ -215,6 +215,12 @@ pub struct World {
     pub trace: TraceLog,
     pub rng: Rng,
     pub finished: bool,
+    /// 场景启动前校验发现的问题数（由场景层写入，供断言与界面展示）。
+    pub validation_errors: u64,
+    pub validation_warns: u64,
+    /// 单设备资源估算上限（KB），同样由场景层写入。
+    pub budget_ram_kb: f64,
+    pub budget_flash_kb: f64,
     seq: u64,
     pending: Vec<Pending>,
     did_map: BTreeMap<Did, usize>,
@@ -263,6 +269,10 @@ impl World {
             trace: TraceLog::new(cfg.trace_cap),
             rng: Rng::new(cfg.seed),
             finished: false,
+            validation_errors: 0,
+            validation_warns: 0,
+            budget_ram_kb: 0.0,
+            budget_flash_kb: 0.0,
             seq: 1,
             pending: Vec::new(),
             did_map: BTreeMap::new(),
@@ -2419,6 +2429,10 @@ impl World {
                 self.medium.iter().skip(skip).cloned().collect()
             },
             medium_total: self.medium_total,
+            validation_errors: self.validation_errors,
+            validation_warns: self.validation_warns,
+            budget_ram_kb: self.budget_ram_kb,
+            budget_flash_kb: self.budget_flash_kb,
         }
     }
 }
@@ -2604,6 +2618,12 @@ pub struct Snapshot {
     pub medium: Vec<MediumView>,
     /// 介质传播累计条数。
     pub medium_total: u64,
+    /// 启动前校验问题数（Error 会阻止启动，通常为 0）。
+    pub validation_errors: u64,
+    pub validation_warns: u64,
+    /// 单设备资源估算上限（KB）。
+    pub budget_ram_kb: f64,
+    pub budget_flash_kb: f64,
 }
 
 /// 介质传播视图：帧何时真正出现在介质上、谁发的、谁听得到。
@@ -2655,8 +2675,15 @@ impl Snapshot {
     pub fn to_json(&self) -> String {
         let mut s = String::with_capacity(4096);
         s.push_str(&format!(
-            "{{\"now_ms\":{},\"duration_ms\":{},\"running\":{},\"trace_total\":{},",
-            self.now_ms, self.duration_ms, self.running, self.trace_total
+            "{{\"now_ms\":{},\"duration_ms\":{},\"running\":{},\"trace_total\":{},\"validation\":{{\"errors\":{},\"warns\":{},\"ram_kb\":{},\"flash_kb\":{}}},",
+            self.now_ms,
+            self.duration_ms,
+            self.running,
+            self.trace_total,
+            self.validation_errors,
+            self.validation_warns,
+            json_num(round2(self.budget_ram_kb)),
+            json_num(round2(self.budget_flash_kb))
         ));
         s.push_str("\"metrics\":{");
         s.push_str(&format!(

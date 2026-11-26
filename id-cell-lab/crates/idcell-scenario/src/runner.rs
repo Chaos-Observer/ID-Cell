@@ -2,6 +2,7 @@
 
 use crate::checks::{evaluate_all, AssertResult};
 use crate::model::{FaultDef, Scenario};
+use crate::validate::ValidationReport;
 use idcell_engine::{json_escape, json_num, Snapshot, World};
 use std::path::Path;
 
@@ -12,6 +13,8 @@ pub struct RunOutcome {
     pub passed: bool,
     pub assertions: Vec<AssertResult>,
     pub snapshot: Snapshot,
+    /// 启动前校验结果（Error 已在 run 阶段拒绝，此处一般只剩告警）。
+    pub validation: ValidationReport,
 }
 
 impl RunOutcome {
@@ -19,11 +22,13 @@ impl RunOutcome {
     pub fn to_json(&self) -> String {
         let mut s = String::with_capacity(2048);
         s.push_str(&format!(
-            "{{\"scenario\":\"{}\",\"now_ms\":{},\"passed\":{},\"assertions\":[",
+            "{{\"scenario\":\"{}\",\"now_ms\":{},\"passed\":{},\"validation\":{},",
             json_escape(&self.scenario),
             self.now_ms,
-            self.passed
+            self.passed,
+            self.validation.to_json()
         ));
+        s.push_str("\"assertions\":[");
         for (i, a) in self.assertions.iter().enumerate() {
             if i > 0 {
                 s.push(',');
@@ -175,6 +180,11 @@ pub fn apply_fault(world: &mut World, f: &FaultDef) -> Result<(), String> {
 /// 时间推进采用 `advance_to`，因此故障在目标毫秒处、且在该时刻所有已排队
 /// 事件处理完之后才生效——与真实世界“先发生再改变介质”的直觉一致。
 pub fn run(scenario: &Scenario, trace_path: Option<&Path>) -> Result<RunOutcome, String> {
+    // 物理上不可能的场景直接拒绝启动，避免“跑完 0 帧再排查”。
+    let validation = scenario.validate();
+    if validation.has_errors() {
+        return Err(format!("场景校验未通过：\n{}", validation.text()));
+    }
     let mut world = scenario.build_world();
 
     for f in &scenario.faults {
@@ -207,5 +217,6 @@ pub fn run(scenario: &Scenario, trace_path: Option<&Path>) -> Result<RunOutcome,
         passed,
         assertions,
         snapshot,
+        validation,
     })
 }

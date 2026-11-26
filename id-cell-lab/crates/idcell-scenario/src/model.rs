@@ -1,6 +1,7 @@
 //! 场景模型与 JSON 映射。
 
 use crate::json::{parse, Json};
+use crate::validate::{validate, Profile, ValidationReport};
 use idcell_core::{consts::qty, Did};
 use idcell_engine::{
     AlarmDef, DeviceSpec, LinkConfig, LogicKind, LogicRule, PointSim, RunMode, World, WorldConfig,
@@ -381,6 +382,8 @@ pub struct DeviceDef {
     pub alarms: Vec<AlarmSpec>,
     /// 点位历史缓存深度（0 关闭）。
     pub hist_cap: u32,
+    /// 设备档位（mcu/gateway/host）；None 表示跟随场景默认档。
+    pub profile: Option<Profile>,
 }
 
 impl DeviceDef {
@@ -581,6 +584,8 @@ pub struct Scenario {
     pub faults: Vec<FaultDef>,
     pub asserts: Vec<AssertDef>,
     pub source: String,
+    /// 场景默认档位（设备未单独声明时生效）。
+    pub profile: Profile,
 }
 
 impl Scenario {
@@ -665,10 +670,21 @@ impl Scenario {
             faults,
             asserts,
             source: String::new(),
+            profile: root
+                .str_field("profile")
+                .as_deref()
+                .and_then(Profile::parse)
+                .unwrap_or(Profile::Host),
         })
     }
 
+    /// 启动前校验：物理约束（必须拒绝）与档位预算（仅告警）。
+    pub fn validate(&self) -> ValidationReport {
+        validate(self)
+    }
+
     pub fn build_world(&self) -> World {
+        let report = self.validate();
         let mut world = World::new(WorldConfig {
             seed: self.seed,
             duration_ms: self.duration_ms,
@@ -687,6 +703,11 @@ impl Scenario {
                 world.add_link(a, b, l.spec.to_link_config());
             }
         }
+        // 校验结果随世界一起携带，供断言、面板与 CLI 展示。
+        world.validation_errors = report.errors() as u64;
+        world.validation_warns = report.warns() as u64;
+        world.budget_ram_kb = report.max_ram_kb();
+        world.budget_flash_kb = report.max_flash_kb();
         world
     }
 }
@@ -793,6 +814,7 @@ fn parse_device(v: &Json, index: usize) -> Result<DeviceDef, String> {
         actuators,
         alarms,
         hist_cap: v.u64_field("hist_cap").unwrap_or(240) as u32,
+        profile: v.str_field("profile").and_then(|s| Profile::parse(&s)),
     })
 }
 

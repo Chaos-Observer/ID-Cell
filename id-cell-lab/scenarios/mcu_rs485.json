@@ -1,0 +1,61 @@
+{
+  "name": "MCU 档位基准：RS-485 小帧、无分片、轮询被动应答",
+  "profile": "mcu",
+  "duration_ms": 20000,
+  "seed": 61,
+  "key": "idcell-lab-key",
+  "require_link": true,
+  "max_hops": 2,
+  "link": { "media": "rs485", "baud": 115200, "mtu": 256, "delay_ms": 3 },
+  "devices": [
+    {
+      "name": "mcu-master",
+      "did": "00000000-000000D1",
+      "mode": "consumer",
+      "bus_master": true,
+      "hist_cap": 24,
+      "reqs": [
+        { "qty": "temperature", "unit": "C", "want_ms": 1000, "stale_ms": 4000 }
+      ]
+    },
+    {
+      "name": "mcu-slave-a",
+      "did": "00000000-000000D2",
+      "mode": "provider",
+      "hist_cap": 24,
+      "caps": [
+        { "index": 1, "sub": 0, "label": "水温", "qty": "temperature", "unit": "C", "dtype": "f32", "t_prod_ms": 1000, "stale_ms": 4000 }
+      ],
+      "values": [
+        { "index": 1, "sub": 0, "base": 21.0, "amplitude": 3.0, "period_ms": 5000 }
+      ]
+    },
+    {
+      "name": "mcu-slave-b",
+      "did": "00000000-000000D3",
+      "mode": "provider",
+      "hist_cap": 24,
+      "caps": [
+        { "index": 1, "sub": 0, "label": "回水温度", "qty": "temperature", "unit": "C", "dtype": "i16", "t_prod_ms": 1000, "stale_ms": 4000 }
+      ],
+      "values": [
+        { "index": 1, "sub": 0, "base": 32.0, "amplitude": 4.0, "period_ms": 4000 }
+      ]
+    }
+  ],
+  "links": [
+    { "a": "mcu-master", "b": "mcu-slave-a", "media": "rs485", "topology": "multi_drop", "baud": 115200, "mtu": 256, "poll_ms": 2000 },
+    { "a": "mcu-master", "b": "mcu-slave-b", "media": "rs485", "topology": "multi_drop", "baud": 115200, "mtu": 256, "poll_ms": 2000 }
+  ],
+  "asserts": [
+    { "kind": "validation_errors", "op": "==", "value": 0, "description": "启动前校验无错误" },
+    { "kind": "validation_warns", "op": "==", "value": 0, "description": "所有设备都在 MCU 档位预算内" },
+    { "kind": "budget_ram_kb", "op": "<=", "value": 4, "description": "单设备 RAM 估算不超过 4KB" },
+    { "kind": "budget_flash_kb", "op": "<=", "value": 16, "description": "单设备 Flash 估算不超过 16KB" },
+    { "kind": "stage", "device": "mcu-master", "peer": "mcu-slave-a", "stage": "active", "description": "小帧预算下仍能完成六段管道" },
+    { "kind": "stage", "device": "mcu-master", "peer": "mcu-slave-b", "stage": "active", "description": "第二台从站同样完成绑定" },
+    { "kind": "events_rx", "op": ">=", "value": 8, "description": "数据在主从轮询下持续到达" },
+    { "kind": "bus_turnarounds", "op": ">=", "value": 1, "description": "主从应答发生收发转向" },
+    { "kind": "medium_count", "op": ">=", "value": 10, "description": "介质传播记录可见" }
+  ]
+}

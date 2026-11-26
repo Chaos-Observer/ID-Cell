@@ -135,6 +135,16 @@ fn cmd_run(args: &[String]) -> Result<bool, String> {
     }
     let path = scenario_path.ok_or("缺少场景文件路径")?;
     let scenario = Scenario::load(std::path::Path::new(&path))?;
+    // 启动前先给出校验摘要：Error 直接阻止运行，Warn 仅提示。
+    let report = scenario.validate();
+    if !report.issues.is_empty() && !json_mode {
+        print!("{}", report.text());
+        if !report.has_errors() {
+            let ram = report.max_ram_kb();
+            let flash = report.max_flash_kb();
+            println!("预算：单设备最大 RAM {ram:.1}KB、Flash {flash:.1}KB\n");
+        }
+    }
     let outcome = idcell_scenario::run(
         &scenario,
         trace_path.as_ref().map(|p| std::path::Path::new(p.as_str())),
@@ -210,6 +220,8 @@ fn cmd_serve(args: &[String]) -> Result<bool, String> {
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("读取场景 {path} 失败：{e}"))?;
     let scenario = Scenario::parse(&text)?;
+    // 画布/服务端同样先校验：物理上不成立的拓扑不允许启动。
+    scenario.validate().check()?;
     server::serve(scenario, text, port, speed)?;
     Ok(true)
 }

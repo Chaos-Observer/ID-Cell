@@ -12,6 +12,7 @@ pub mod checks;
 pub mod json;
 pub mod model;
 pub mod runner;
+pub mod validate;
 
 pub use checks::{evaluate_all, evaluate_one, AssertResult};
 pub use json::{parse as parse_json, Json};
@@ -19,3 +20,4 @@ pub use model::{
     AssertDef, CapDef, DeviceDef, FaultDef, LinkDef, LinkSpec, ReqDef, Scenario, SimDef,
 };
 pub use runner::{apply_fault, run, RunOutcome};
+pub use validate::{validate, DeviceBudget, Issue, Profile, Severity, ValidationReport};
