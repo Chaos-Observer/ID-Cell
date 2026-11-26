@@ -69,6 +69,10 @@ pub struct Limits {
     pub max_caps: usize,
 }
 
+/// 本项目支持的最低串行波特率。更低的速率下帧传输时间会超过链路 ACK 超时，
+/// 握手无法收敛，仿真结果不代表可部署配置，因此直接拒绝。
+pub const MIN_BAUD: u32 = 115_200;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
     Error,
@@ -276,6 +280,17 @@ pub fn validate(sc: &Scenario) -> ValidationReport {
             err(&mut report, "场景", format!("设备名 {} 重复", d.name));
         }
     }
+    // 默认链路同样受波特率下限约束（未显式连线的设备对会走它）。
+    if sc.default_link.baud > 0 && sc.default_link.baud < MIN_BAUD {
+        err(
+            &mut report,
+            "默认链路",
+            format!(
+                "波特率 {} 低于项目下限 {}",
+                sc.default_link.baud, MIN_BAUD
+            ),
+        );
+    }
     for l in &sc.links {
         for side in [&l.a, &l.b] {
             if !names.contains_key(side.as_str()) {
@@ -288,6 +303,18 @@ pub fn validate(sc: &Scenario) -> ValidationReport {
         }
         if l.a == l.b {
             err(&mut report, "链路", format!("{} 自连，无意义", l.a));
+        }
+        // 串行/CAN 链路声明了物理速率时不得低于项目下限。
+        if l.spec.baud > 0 && l.spec.baud < MIN_BAUD {
+            let scope = format!("链路 {}→{}", l.a, l.b);
+            err(
+                &mut report,
+                &scope,
+                format!(
+                    "波特率 {} 低于项目下限 {}：帧传输时间会超过链路 ACK 超时，握手无法收敛",
+                    l.spec.baud, MIN_BAUD
+                ),
+            );
         }
     }
 
@@ -600,6 +627,16 @@ mod tests {
         assert!(!r.has_errors(), "预算超限只应警告：{}", r.text());
         assert!(r.warns() >= 1, "应给出预算警告");
         assert!(r.max_ram_kb() > 0.0);
+    }
+
+    #[test]
+    fn low_baud_is_rejected() {
+        let sc = parse(
+            r#"{"name":"b","devices":[{"name":"a"},{"name":"b"}],
+              "links":[{"a":"a","b":"b","media":"rs485","topology":"multi_drop","baud":9600}]}"#,
+        );
+        let r = validate(&sc);
+        assert!(r.has_errors(), "低于 115200 应拒绝：{}", r.text());
     }
 
     #[test]

@@ -2184,8 +2184,8 @@ function linkHtml(l, a, b) {
       <label class="field">MTU（0 不限）
         <input data-f="mtu" type="number" value="${l.mtu}">
       </label>
-      <label class="field">波特率 / 位速率
-        <input data-f="baud" type="number" step="100" value="${l.baud || 0}">
+      <label class="field">波特率 / 位速率（≥115200）
+        <input data-f="baud" type="number" step="100" min="115200" value="${l.baud || 0}">
       </label>
       <label class="field">上行 kbps（0 不限）
         <input data-f="uplink_kbps" type="number" value="${l.uplink_kbps}">
