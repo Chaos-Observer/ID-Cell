@@ -889,7 +889,8 @@ fn parse_cap(v: &Json, i: usize) -> Result<CapDef, String> {
         kind: v.u64_field("kind").unwrap_or(0) as u8,
         t_prod_ms: v.u64_field("t_prod_ms").unwrap_or(10) as u32,
         stale_ms: v.u64_field("stale_ms").unwrap_or(1000) as u32,
-        load_cap: v.u64_field("load_cap").unwrap_or(4) as u32,
+        // NFR-014：未声明时默认 8，硬上限 64。
+        load_cap: v.u64_field("load_cap").unwrap_or(8).min(64) as u32,
         trigger: v.u64_field("trigger").unwrap_or(0) as u8,
         provenance: v.u64_field("prov").unwrap_or(0) as u8,
         conv_class: v.u64_field("conv").unwrap_or(1) as u8,

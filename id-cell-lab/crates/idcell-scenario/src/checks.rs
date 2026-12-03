@@ -60,6 +60,8 @@ fn counter(world: &World, kind: &str) -> Option<u64> {
         "timeouts" => world.total_timeouts(),
         "writes_ok" => world.total_writes_ok(),
         "writes_rejected" => world.total_writes_rejected(),
+        "match_miss_records" => world.total_match_miss_records(),
+        "sub_rejects" => world.total_sub_rejects(),
         "writes_converted" => world.total_writes_converted(),
         "writes_unit_rejected" => world.total_writes_unit_rejected(),
         "fail_safe_actions" => world.total_fail_safe_actions(),

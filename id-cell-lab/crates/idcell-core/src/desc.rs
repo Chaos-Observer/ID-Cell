@@ -354,28 +354,83 @@ fn matches_impl(
     cap: &Capability,
     check_perm: bool,
 ) -> Result<(), crate::errors::ErrCode> {
+    constraint_misses(requirement, cap, check_perm)
+        .first()
+        .map(|m| Err(m.code))
+        .unwrap_or(Ok(()))
+}
+
+/// 一条未满足的硬约束（FR-012/FR-013）：字段、当前值、所需值与对应错误码。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConstraintMiss {
+    pub field: &'static str,
+    pub current: String,
+    pub required: String,
+    pub code: crate::errors::ErrCode,
+}
+
+/// 逐条列出全部未满足的硬约束，供 E_NOMATCH 错误体使用。
+///
+/// 与 `matches` 的判定顺序保持一致，但不短路在首个错误（FR-013 要求逐条列出）。
+pub fn constraint_misses(
+    requirement: &Requirement,
+    cap: &Capability,
+    check_perm: bool,
+) -> Vec<ConstraintMiss> {
     use crate::errors::ErrCode;
+    let mut out = Vec::new();
     if requirement.qty != cap.qty {
-        return Err(ErrCode::NoMatch);
+        out.push(ConstraintMiss {
+            field: "qty",
+            current: crate::consts::qty::name(cap.qty).to_string(),
+            required: crate::consts::qty::name(requirement.qty).to_string(),
+            code: ErrCode::NoMatch,
+        });
     }
     if !cap.readable() {
-        return Err(ErrCode::NoMatch);
+        out.push(ConstraintMiss {
+            field: "dir",
+            current: format!("{}", cap.dir),
+            required: "readable".into(),
+            code: ErrCode::NoMatch,
+        });
     }
     if check_perm && requirement.perm > cap.perm {
-        return Err(ErrCode::Perm);
+        out.push(ConstraintMiss {
+            field: "perm",
+            current: format!("P{}", cap.perm),
+            required: format!("P{}", requirement.perm),
+            code: ErrCode::Perm,
+        });
     }
     let unit_ok = cap.unit == requirement.unit
         || cap.accept_units.iter().any(|u| u == &requirement.unit)
         || requirement.accept_units.iter().any(|u| u == &cap.unit);
     if !unit_ok {
-        return Err(ErrCode::Unit);
+        out.push(ConstraintMiss {
+            field: "unit",
+            current: cap.unit.clone(),
+            required: requirement.unit.clone(),
+            code: ErrCode::Unit,
+        });
     }
     if requirement.range.0 > requirement.range.1 {
-        return Err(ErrCode::Range);
-    }
-    let covers = cap.range.0 <= requirement.range.0 && cap.range.1 >= requirement.range.1;
-    if !covers {
-        return Err(ErrCode::Range);
+        out.push(ConstraintMiss {
+            field: "range",
+            current: format!("[{}, {}]", requirement.range.0, requirement.range.1),
+            required: "下界不得大于上界".into(),
+            code: ErrCode::Range,
+        });
+    } else {
+        let covers = cap.range.0 <= requirement.range.0 && cap.range.1 >= requirement.range.1;
+        if !covers {
+            out.push(ConstraintMiss {
+                field: "range",
+                current: format!("[{}, {}]", cap.range.0, cap.range.1),
+                required: format!("[{}, {}]", requirement.range.0, requirement.range.1),
+                code: ErrCode::Range,
+            });
+        }
     }
     if !requirement.accept_types.is_empty()
         && !requirement
@@ -383,9 +438,18 @@ fn matches_impl(
             .iter()
             .any(|t| t.dtype == cap.dtype && t.scale_exp <= cap.scale_exp)
     {
-        return Err(ErrCode::Conv);
+        out.push(ConstraintMiss {
+            field: "dtype",
+            current: format!(
+                "{}/scale{}",
+                crate::consts::dtype::name(cap.dtype),
+                cap.scale_exp
+            ),
+            required: "accept_types 内的一种".into(),
+            code: ErrCode::Conv,
+        });
     }
-    Ok(())
+    out
 }
 
 /// 查询选择器：按能力点索引与子索引筛选，支持通配与区间。
@@ -507,6 +571,37 @@ mod tests {
         let public = Capability::decode(&cap.encode_public()).unwrap();
         assert_eq!(public.range, (f64::MIN, f64::MAX));
         assert_eq!(public.perm, 0);
+    }
+
+    /// FR-013：多个硬约束同时不满足时，必须逐条列出，而不是只报第一个。
+    #[test]
+    fn constraint_misses_lists_all() {
+        let cap = Capability {
+            index: 1,
+            label: "温度".into(),
+            qty: 5, // temperature
+            unit: "C".into(),
+            range: (0.0, 100.0),
+            perm: 0,
+            ..Default::default()
+        };
+        let req = Requirement {
+            qty: 11, // pressure：量种不符
+            unit: "kPa".into(),
+            range: (-50.0, 200.0), // 量程未被覆盖
+            ..Default::default()
+        };
+        let misses = constraint_misses(&req, &cap, true);
+        assert_eq!(misses.len(), 3);
+        assert_eq!(misses[0].field, "qty");
+        assert_eq!(misses[0].current, "temperature");
+        assert_eq!(misses[0].required, "pressure");
+        assert_eq!(misses[1].field, "unit");
+        assert_eq!(misses[1].current, "C");
+        assert_eq!(misses[1].required, "kPa");
+        assert_eq!(misses[2].field, "range");
+        assert_eq!(misses[2].current, "[0, 100]");
+        assert_eq!(misses[2].required, "[-50, 200]");
     }
 
     #[test]

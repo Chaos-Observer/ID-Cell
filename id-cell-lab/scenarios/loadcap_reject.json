@@ -1,0 +1,60 @@
+{
+  "name": "订阅上限：load_cap=1 时第二个订阅被拒，既有订阅不受影响",
+  "covers": ["FR-036", "NFR-014"],
+  "duration_ms": 5000,
+  "seed": 67,
+  "key": "idcell-lab-key",
+  "require_link": true,
+  "link": { "delay_ms": 1, "media": "ethernet", "topology": "p2p", "t_link_min_ms": 1 },
+  "devices": [
+    {
+      "name": "temp-01",
+      "did": "00000000-000000D1",
+      "caps": [
+        {
+          "index": 1,
+          "sub": 0,
+          "label": "车间温度",
+          "qty": "temperature",
+          "unit": "C",
+          "dtype": "f64",
+          "perm": 0,
+          "load_cap": 1,
+          "range": [0, 100],
+          "t_prod_ms": 100,
+          "stale_ms": 2000
+        }
+      ],
+      "values": [
+        { "index": 1, "sub": 0, "base": 22.0, "amplitude": 1.0, "period_ms": 2000 }
+      ]
+    },
+    {
+      "name": "app-a",
+      "did": "00000000-000000D2",
+      "start_ms": 0,
+      "reqs": [
+        { "qty": "temperature", "unit": "C", "want_ms": 100, "stale_ms": 2000, "range": [0, 100] }
+      ]
+    },
+    {
+      "name": "app-b",
+      "did": "00000000-000000D3",
+      "start_ms": 800,
+      "reqs": [
+        { "qty": "temperature", "unit": "C", "want_ms": 100, "stale_ms": 2000, "range": [0, 100] }
+      ]
+    }
+  ],
+  "links": [
+    { "a": "temp-01", "b": "app-a" },
+    { "a": "temp-01", "b": "app-b" }
+  ],
+  "asserts": [
+    { "kind": "binds_ok", "op": ">=", "value": 2, "description": "两个只读需求方都能完成绑定（不占用写租约）" },
+    { "kind": "sub_rejects", "op": ">=", "value": 1, "description": "第二个订阅达到 load_cap 被结构化拒绝" },
+    { "kind": "frame", "frame": "ERROR", "op": ">=", "value": 1, "description": "拒绝以 ERROR 帧返回" },
+    { "kind": "stage", "device": "app-a", "peer": "temp-01", "stage": "active", "description": "既有订阅方保持 Active" },
+    { "kind": "events_rx", "op": ">=", "value": 5, "description": "既有订阅继续正常收数据" }
+  ]
+}

@@ -2328,6 +2328,16 @@ impl World {
         self.devices.iter().map(|d| d.counters.writes_rejected).sum()
     }
 
+    /// MATCH 拒绝时逐条列出的未满足约束数（FR-013）。
+    pub fn total_match_miss_records(&self) -> u64 {
+        self.devices.iter().map(|d| d.counters.match_miss_records).sum()
+    }
+
+    /// 订阅数达到 load_cap 被拒的次数（FR-036）。
+    pub fn total_sub_rejects(&self) -> u64 {
+        self.devices.iter().map(|d| d.counters.sub_rejects).sum()
+    }
+
     /// WRITE 完成应用层单位换算的次数。
     pub fn total_writes_converted(&self) -> u64 {
         self.devices.iter().map(|d| d.counters.writes_converted).sum()

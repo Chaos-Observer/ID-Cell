@@ -5,7 +5,7 @@ use idcell_core::consts::{
     CONFIG_MIN_PERM, DISCOVER_PROBE, FLAG_COMPRESS, FLAG_ENCRYPT, FLAG_NEEDACK, ROLE_CAPABILITY,
     ROLE_REQUIREMENT,
 };
-use idcell_core::desc::{matches, matches_public};
+use idcell_core::desc::{constraint_misses, matches_public, ConstraintMiss};
 use idcell_core::{
     crc16, decode_tlvs, decode_value, encode_value, hmac_sha256, Capability, Did, ErrCode, Frame,
     Requirement, Selector, TlvWriter,
@@ -320,6 +320,10 @@ pub struct DeviceCounters {
     pub session_timeouts: u64,
     pub writes_ok: u64,
     pub writes_rejected: u64,
+    /// MATCH 拒绝时逐条写出的未满足约束数（FR-013）。
+    pub match_miss_records: u64,
+    /// 订阅数达到 load_cap 被拒的次数（FR-036/NFR-014）。
+    pub sub_rejects: u64,
     pub events_rx: u64,
     pub asleep_drops: u64,
     /// 发起的查询数
@@ -3052,14 +3056,22 @@ impl Device {
             self.send_error(now, f.src, ErrCode::NoDev, "需求描述解码失败", out);
             return;
         };
-        let code = match self.cap(index, sub) {
-            Some(cap) => matches(&req, cap).err().unwrap_or(ErrCode::Ok),
-            None => ErrCode::NoDev,
+        let Some(cap) = self.cap(index, sub).cloned() else {
+            self.send_match_result(now, f.src, f.txn, index, sub, ErrCode::NoDev, out);
+            return;
         };
-        if code != ErrCode::Ok {
+        // FR-012/FR-013：任一硬约束不满足即不命中，并逐条列出全部未满足项。
+        let misses = constraint_misses(&req, &cap, true);
+        if !misses.is_empty() {
             self.counters.binds_fail += 1;
-            self.send_match_result(now, f.src, f.txn, index, sub, code, out);
-            out.push(self.trace("match_reject", f.src, format!("MATCH 拒绝：{}", code.name())));
+            self.counters.match_miss_records += misses.len() as u64;
+            self.send_nomatch(now, f.src, f.txn, index, sub, &misses, out);
+            let fields: Vec<&str> = misses.iter().map(|m| m.field).collect();
+            out.push(self.trace(
+                "match_reject",
+                f.src,
+                format!("MATCH 拒绝：E_NOMATCH（未满足 {}）", fields.join(",")),
+            ));
             return;
         }
         let mut sess = self.sessions.get(&f.src).cloned().unwrap_or_else(|| {
@@ -3095,6 +3107,36 @@ impl Device {
             w.field_u8(err_field::CODE, code as u8);
             w.field_str(err_field::REASON, code.name());
             w.field_u8(err_field::RETRY, u8::from(code.retryable()));
+        }
+        out.push(self.frame(now, ftype::MATCH, peer, txn, w.finish()));
+    }
+
+    /// E_NOMATCH 错误体：每条未满足约束一组（CODE/OBJECT/CURRENT/REQUIRED），
+    /// 供需求方逐条定位（FR-013）。
+    fn send_nomatch(
+        &mut self,
+        now: u64,
+        peer: Did,
+        txn: u16,
+        index: u16,
+        sub: u8,
+        misses: &[ConstraintMiss],
+        out: &mut Vec<Action>,
+    ) {
+        let mut w = TlvWriter::new();
+        w.put_u8(index, sub, tlv_type::RESULT, ErrCode::NoMatch as u8);
+        w.field_u8(err_field::CODE, ErrCode::NoMatch as u8);
+        let summary = misses
+            .iter()
+            .map(|m| format!("{} 当前 {} 需 {}", m.field, m.current, m.required))
+            .collect::<Vec<_>>()
+            .join("；");
+        w.field_str(err_field::REASON, &format!("约束未满足：{summary}"));
+        for m in misses {
+            w.field_u8(err_field::CODE, m.code as u8);
+            w.field_str(err_field::OBJECT, m.field);
+            w.field_str(err_field::CURRENT, &m.current);
+            w.field_str(err_field::REQUIRED, &m.required);
         }
         out.push(self.frame(now, ftype::MATCH, peer, txn, w.finish()));
     }
@@ -3549,41 +3591,69 @@ impl Device {
         }
         match phase {
             bind_phase::PREPARE => {
-                if let Some(existing) = self.owner.clone() {
-                    if existing.peer != f.src && existing.expires_ms > now {
-                        if f.flags & idcell_core::consts::FLAG_PREEMPT != 0 {
-                            self.pending_preempt = Some(f.src);
-                            let txn = self.next_txn();
-                            let mut w = TlvWriter::new();
-                            w.put_u16(existing.index, existing.sub, tlv_type::INDEX, existing.index);
-                            w.field_str(tlv_type::STR, "新的更高优先 owner 请求接管");
-                            out.push(self.frame(now, ftype::PREEMPT, existing.peer, txn, w.finish()));
-                            out.push(self.trace(
-                                "preempt",
-                                existing.peer,
-                                "收到抢占请求，通知旧 owner 释放".to_string(),
-                            ));
-                        } else {
-                            self.counters.binds_fail += 1;
-                            self.send_bind_result(
-                                now, f.src, f.txn, bind_phase::ABORT, bind_id, session_id, 0,
-                                ErrCode::Lease, false, out,
-                            );
-                            out.push(self.trace("bind_reject", f.src, "写租约被占用 → E_LEASE".to_string()));
+                // 写租约只约束可写点；只读点允许多个订阅者并存（FR-036/NFR-014）。
+                let writable = self.cap(index, sub).map(|c| c.writable()).unwrap_or(false);
+                let owner_writable = |me: &Self, o: &Lease| {
+                    me.cap(o.index, o.sub)
+                        .map(|c| c.writable())
+                        .unwrap_or(false)
+                };
+                if writable {
+                    if let Some(existing) = self.owner.clone() {
+                        if existing.peer != f.src
+                            && existing.expires_ms > now
+                            && owner_writable(self, &existing)
+                        {
+                            if f.flags & idcell_core::consts::FLAG_PREEMPT != 0 {
+                                self.pending_preempt = Some(f.src);
+                                let txn = self.next_txn();
+                                let mut w = TlvWriter::new();
+                                w.put_u16(existing.index, existing.sub, tlv_type::INDEX, existing.index);
+                                w.field_str(tlv_type::STR, "新的更高优先 owner 请求接管");
+                                out.push(self.frame(now, ftype::PREEMPT, existing.peer, txn, w.finish()));
+                                out.push(self.trace(
+                                    "preempt",
+                                    existing.peer,
+                                    "收到抢占请求，通知旧 owner 释放".to_string(),
+                                ));
+                            } else {
+                                self.counters.binds_fail += 1;
+                                self.send_bind_result(
+                                    now, f.src, f.txn, bind_phase::ABORT, bind_id, session_id, 0,
+                                    ErrCode::Lease, false, out,
+                                );
+                                out.push(self.trace(
+                                    "bind_reject",
+                                    f.src,
+                                    "写租约被占用 → E_LEASE".to_string(),
+                                ));
+                            }
+                            return;
                         }
-                        return;
                     }
                 }
-                self.next_token = self.next_token.wrapping_add(0x0101);
-                let token = self.next_token ^ (now as u32).rotate_left(13);
-                let token = if token == 0 { 0x5EED } else { token };
-                self.owner = Some(Lease {
-                    peer: f.src,
-                    token,
-                    expires_ms: now + requested_ttl.max(1000) as u64,
-                    index,
-                    sub,
-                });
+                // 只读绑定也发放 token，但不能顶掉别的对端持有的可写租约。
+                let can_take = match &self.owner {
+                    None => true,
+                    Some(o) => {
+                        o.peer == f.src || o.expires_ms <= now || !owner_writable(self, o)
+                    }
+                };
+                let token = if can_take {
+                    self.next_token = self.next_token.wrapping_add(0x0101);
+                    let t = self.next_token ^ (now as u32).rotate_left(13);
+                    let t = if t == 0 { 0x5EED } else { t };
+                    self.owner = Some(Lease {
+                        peer: f.src,
+                        token: t,
+                        expires_ms: now + requested_ttl.max(1000) as u64,
+                        index,
+                        sub,
+                    });
+                    t
+                } else {
+                    0
+                };
                 if let Some(s) = self.sessions.get_mut(&f.src) {
                     if let Some(c) = s.contract.as_mut() {
                         c.owner_token = token;
@@ -3601,15 +3671,25 @@ impl Device {
                 out.push(self.trace(
                     "bind_prepare",
                     f.src,
-                    format!("授予写租约 owner_token=0x{:08X}，TTL={} ms", token, requested_ttl.max(1000)),
+                    if writable {
+                        format!(
+                            "授予写租约 owner_token=0x{:08X}，TTL={} ms",
+                            token,
+                            requested_ttl.max(1000)
+                        )
+                    } else {
+                        "只读点不发放写租约".to_string()
+                    },
                 ));
             }
             bind_phase::COMMIT => {
-                let valid = self
-                    .owner
-                    .as_ref()
-                    .map(|o| o.peer == f.src && o.token == owner_token && o.expires_ms > now)
-                    .unwrap_or(false);
+                let writable = self.cap(index, sub).map(|c| c.writable()).unwrap_or(false);
+                let valid = !writable
+                    || self
+                        .owner
+                        .as_ref()
+                        .map(|o| o.peer == f.src && o.token == owner_token && o.expires_ms > now)
+                        .unwrap_or(false);
                 if !valid {
                     self.counters.binds_fail += 1;
                     self.send_bind_result(
@@ -3618,8 +3698,10 @@ impl Device {
                     );
                     return;
                 }
-                if let Some(o) = self.owner.as_mut() {
-                    o.expires_ms = now + requested_ttl.max(1000) as u64;
+                if writable {
+                    if let Some(o) = self.owner.as_mut() {
+                        o.expires_ms = now + requested_ttl.max(1000) as u64;
+                    }
                 }
                 if let Some(s) = self.sessions.get_mut(&f.src) {
                     s.stage = Stage::Active;
@@ -3970,6 +4052,38 @@ impl Device {
         };
         if sess.stage != Stage::Active {
             self.send_error(now, f.src, ErrCode::State, "订阅要求 ACTIVE 绑定", out);
+            return;
+        }
+        // FR-036/NFR-014：默认 load_cap=8，硬上限 64；超限拒绝新订阅，不挤掉既有订阅。
+        let load = self
+            .cap(index, sub)
+            .map(|c| if c.load_cap == 0 { 8 } else { c.load_cap.min(64) })
+            .unwrap_or(8) as usize;
+        let current = self
+            .sessions
+            .values()
+            .filter(|s| {
+                s.peer != f.src
+                    && s.subscribed
+                    && s.stage == Stage::Active
+                    && s.contract
+                        .as_ref()
+                        .map(|c| c.index == index && c.sub == sub)
+                        .unwrap_or(false)
+            })
+            .count();
+        if current >= load {
+            self.counters.sub_rejects += 1;
+            let reason = format!("订阅数已达 load_cap={load}，拒绝新订阅");
+            // 带被拒项（err_field::INDEX）的请求级错误：只拒绝本次订阅，不拆既有会话。
+            let txn = self.next_txn();
+            let mut w = TlvWriter::new();
+            w.field_u8(err_field::CODE, ErrCode::Range as u8);
+            w.field_u16(err_field::INDEX, index);
+            w.field_str(err_field::REASON, &reason);
+            w.field_u8(err_field::RETRY, 0);
+            out.push(self.frame(now, ftype::ERROR, f.src, txn, w.finish()));
+            out.push(self.trace("subscribe_reject", f.src, reason));
             return;
         }
         if let Some(s) = self.sessions.get_mut(&f.src) {
