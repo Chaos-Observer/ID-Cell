@@ -1,5 +1,5 @@
 {
-  "name": "多提供者查询：一次 QUERY 聚合所有应答",
+  "name": "实验扩展·多提供者查询：一次 QUERY 聚合所有应答",
   "covers": [],
   "duration_ms": 3000,
   "seed": 42,

@@ -142,6 +142,22 @@ fn extract_req_ids(text: &str) -> std::collections::BTreeSet<String> {
     out
 }
 
+/// 递归收集目录下的场景 JSON（含 `scenarios/sim` 这类子目录）。
+fn collect_scenarios(
+    dir: &std::path::Path,
+    out: &mut Vec<std::path::PathBuf>,
+) -> Result<(), String> {
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("读取目录 {} 失败：{e}", dir.display()))? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.is_dir() {
+            collect_scenarios(&path, out)?;
+        } else if path.extension().is_some_and(|x| x == "json") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
 fn cmd_coverage(args: &[String]) -> Result<bool, String> {
     let mut dir: Option<String> = None;
     let mut spec: Option<String> = None;
@@ -158,11 +174,9 @@ fn cmd_coverage(args: &[String]) -> Result<bool, String> {
         i += 1;
     }
     let dir = dir.ok_or("缺少场景目录")?;
-    let mut files: Vec<_> = std::fs::read_dir(&dir)
-        .map_err(|e| format!("读取目录 {dir} 失败：{e}"))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .collect();
+    let root = std::path::Path::new(&dir);
+    let mut files = Vec::new();
+    collect_scenarios(root, &mut files)?;
     files.sort();
 
     let mut covered = std::collections::BTreeMap::<String, Vec<String>>::new();
@@ -170,7 +184,18 @@ fn cmd_coverage(args: &[String]) -> Result<bool, String> {
     println!("场景 ↔ 需求对照（{} 个场景）\n", files.len());
     for path in &files {
         let sc = Scenario::load(path)?;
-        let file = path.file_stem().unwrap().to_string_lossy().to_string();
+        // 子目录（如 scenarios/sim）里的场景带上目录前缀，便于区分来源。
+        let name = path.file_stem().unwrap().to_string_lossy().to_string();
+        let folder = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let file = if path.parent() == Some(root) {
+            name
+        } else {
+            format!("{folder}/{name}")
+        };
         if sc.covers.is_empty() {
             self_test.push(file.clone());
         } else {
