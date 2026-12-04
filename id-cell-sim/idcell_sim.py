@@ -1,4 +1,13 @@
-"""Deterministic, standard-library-only v0.11 protocol design simulator."""
+"""v0.11 协议设计用仿真器（已冻结为 legacy）。
+
+状态：**冻结**。不再跟随协议变更，也不再新增场景。
+- 线上字节的权威实现：`id-cell-lab/crates/idcell-core`（Rust）
+- MCU 最小实现：`id-cell-refimpl`（C）
+- 行为验证：`id-cell-lab/scenarios` + 跨实现金样本帧
+
+保留此文件只是为了对照 v0.11 的早期设计思路；任何协议修改都不要在这里做。
+"""
+
 from __future__ import annotations
 
 import hashlib

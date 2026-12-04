@@ -1,3 +1,8 @@
+"""历史场景脚本（已冻结为 legacy，仅用于对照 v0.11 设计）。
+
+协议行为验证请使用 `id-cell-lab/scenarios`（Rust 引擎）。
+"""
+
 from __future__ import annotations
 
 import json
@@ -549,6 +554,10 @@ SCENARIOS: list[tuple[str, str, Scenario]] = [
 
 
 def main() -> int:
+    print(
+        "[legacy] id-cell-sim 已冻结：权威实现为 id-cell-lab（Rust）+ id-cell-refimpl（C）。",
+        file=sys.stderr,
+    )
     records: list[dict[str, object]] = []
     for name, category, scenario in SCENARIOS:
         try:
