@@ -257,6 +257,20 @@ impl World {
         self.devices.iter().map(|d| d.counters.auth_replays).sum()
     }
 
+    /// 未确认的发现宣告重试次数（FR-096）。
+    pub fn total_discover_retries(&self) -> u64 {
+        self.devices.iter().map(|d| d.counters.discover_retries).sum()
+    }
+
+    /// 观测到的最大宣告退避间隔（ms），用于验证退避有界（FR-096）。
+    pub fn max_discover_backoff_ms(&self) -> u64 {
+        self.devices
+            .iter()
+            .map(|d| d.counters.discover_backoff_max_ms)
+            .max()
+            .unwrap_or(0)
+    }
+
     pub fn total_clock_probes(&self) -> u64 {
         self.devices.iter().map(|d| d.counters.clock_probes).sum()
     }

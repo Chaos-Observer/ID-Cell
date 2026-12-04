@@ -64,6 +64,8 @@ fn counter(world: &World, kind: &str) -> Option<u64> {
         "clock_responses" => world.total_clock_responses(),
         "clock_epoch_rejects" => world.total_clock_epoch_rejects(),
         "clock_offset_ns" => world.clock_offset_abs_ns(),
+        "discover_retries" => world.total_discover_retries(),
+        "discover_backoff_max_ms" => world.max_discover_backoff_ms(),
         "timeouts" => world.total_timeouts(),
         "writes_ok" => world.total_writes_ok(),
         "writes_rejected" => world.total_writes_rejected(),

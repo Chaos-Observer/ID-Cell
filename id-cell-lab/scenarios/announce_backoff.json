@@ -1,0 +1,46 @@
+{
+  "name": "上线时序：首次宣告随机抖动 + 未确认重试的截断指数退避（32 节点塌缩为 8 节点）",
+  "covers": ["FR-096"],
+  "duration_ms": 18000,
+  "seed": 72,
+  "key": "idcell-lab-key",
+  "require_link": true,
+  "link": { "delay_ms": 1, "media": "ethernet", "topology": "p2p", "t_link_min_ms": 1 },
+  "devices": [
+    {
+      "name": "temp-01",
+      "did": "00000000-00000121",
+      "caps": [
+        { "index": 1, "sub": 0, "label": "水温", "qty": "temperature", "unit": "C", "dtype": "f64", "range": [0, 100], "t_prod_ms": 200, "stale_ms": 3000 }
+      ],
+      "values": [
+        { "index": 1, "sub": 0, "base": 25.0, "amplitude": 0.0, "period_ms": 1000 }
+      ]
+    },
+    { "name": "c-01", "did": "00000000-00000131", "reqs": [ { "qty": "temperature", "unit": "C", "want_ms": 200, "stale_ms": 3000, "range": [0, 100] } ] },
+    { "name": "c-02", "did": "00000000-00000132", "reqs": [ { "qty": "temperature", "unit": "C", "want_ms": 200, "stale_ms": 3000, "range": [0, 100] } ] },
+    { "name": "c-03", "did": "00000000-00000133", "reqs": [ { "qty": "temperature", "unit": "C", "want_ms": 200, "stale_ms": 3000, "range": [0, 100] } ] },
+    { "name": "c-04", "did": "00000000-00000134", "reqs": [ { "qty": "temperature", "unit": "C", "want_ms": 200, "stale_ms": 3000, "range": [0, 100] } ] },
+    { "name": "c-05", "did": "00000000-00000135", "reqs": [ { "qty": "temperature", "unit": "C", "want_ms": 200, "stale_ms": 3000, "range": [0, 100] } ] },
+    { "name": "c-06", "did": "00000000-00000136", "reqs": [ { "qty": "temperature", "unit": "C", "want_ms": 200, "stale_ms": 3000, "range": [0, 100] } ] },
+    { "name": "c-07", "did": "00000000-00000137", "reqs": [ { "qty": "temperature", "unit": "C", "want_ms": 200, "stale_ms": 3000, "range": [0, 100] } ] },
+    { "name": "c-08", "did": "00000000-00000138", "reqs": [ { "qty": "temperature", "unit": "C", "want_ms": 200, "stale_ms": 3000, "range": [0, 100] } ] }
+  ],
+  "links": [
+    { "a": "temp-01", "b": "c-01" }, { "a": "temp-01", "b": "c-02" },
+    { "a": "temp-01", "b": "c-03" }, { "a": "temp-01", "b": "c-04" },
+    { "a": "temp-01", "b": "c-05" }, { "a": "temp-01", "b": "c-06" },
+    { "a": "temp-01", "b": "c-07" }, { "a": "temp-01", "b": "c-08" }
+  ],
+  "faults": [
+    { "at_ms": 0, "kind": "power_off", "device": "temp-01", "intent": "提供方尚未上线，消费方只能重试宣告" },
+    { "at_ms": 6000, "kind": "power_on", "device": "temp-01", "intent": "提供方上线，退避中的节点应在下一窗口内命中" }
+  ],
+  "asserts": [
+    { "kind": "discover_retries", "op": ">=", "value": 8, "description": "提供方上线前，各节点按退避重试而非 1s 固定重发" },
+    { "kind": "discover_backoff_max_ms", "op": "<=", "value": 8250, "description": "退避有上限（8s + 250ms 抖动）" },
+    { "kind": "binds_ok", "op": ">=", "value": 16, "description": "8 个消费方在提供方上线后全部完成绑定" },
+    { "kind": "frame", "frame": "HELLO", "op": ">=", "value": 8, "description": "每个消费方都收到公共描述" },
+    { "kind": "events_rx", "op": ">=", "value": 16, "description": "绑定后数据面正常" }
+  ]
+}

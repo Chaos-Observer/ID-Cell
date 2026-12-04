@@ -345,6 +345,10 @@ pub struct DeviceCounters {
     pub clock_responses: u64,
     /// 因跨 epoch 拒绝读数补偿的次数（FR-111）。
     pub clock_epoch_rejects: u64,
+    /// 未确认的发现宣告重试次数（FR-096）。
+    pub discover_retries: u64,
+    /// 观测到的最大宣告退避间隔（ms），用于验证退避有界（FR-096）。
+    pub discover_backoff_max_ms: u64,
     pub session_timeouts: u64,
     /// 主动声明离线时发出的 OFFLINE 帧数（FR-046）。
     pub offline_sent: u64,
@@ -727,6 +731,10 @@ pub struct Device {
     pub next_token: u32,
     pub discovery_started: bool,
     pub last_discover_ms: u64,
+    /// 首次宣告前的随机抖动（ms），由 DID 派生（FR-096）。
+    pub discover_jitter_ms: u64,
+    /// 连续未确认的宣告次数，用于截断指数退避（FR-096）。
+    pub discover_attempt: u32,
     pub pending_preempt: Option<Did>,
     pub discover_seen: BTreeMap<Did, (u16, u64)>,
     pub mode: RunMode,
@@ -849,6 +857,13 @@ impl Device {
             next_token: 0x4A11_0001,
             discovery_started: false,
             last_discover_ms: 0,
+            discover_jitter_ms: spec
+                .did
+                .to_u64()
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .rotate_right(17)
+                % 400,
+            discover_attempt: 0,
             pending_preempt: None,
             discover_seen: BTreeMap::new(),
             mode,
@@ -1745,9 +1760,9 @@ impl Device {
             });
             if !has_consumer {
                 if self.discovery_started {
-                    push(self.last_discover_ms + 1000);
+                    push(self.last_discover_ms + self.discover_interval());
                 } else {
-                    push(now);
+                    push(self.start_ms + self.discover_jitter_ms);
                 }
             }
         }
@@ -2117,6 +2132,18 @@ impl Device {
         }
     }
 
+    /// FR-096：截断指数退避 1s→2s→4s→8s，叠加 0–250 ms 抖动，上界 8.25 s。
+    fn discover_interval(&self) -> u64 {
+        if self.discover_attempt == 0 {
+            return 0;
+        }
+        let base = (1_000u64 << self.discover_attempt.saturating_sub(1).min(3)).min(8_000);
+        let jitter = (self.did.to_u64().wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (self.discover_attempt as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9))
+            % 251;
+        base + jitter
+    }
+
     fn maybe_discover(&mut self, now: u64, out: &mut Vec<Action>) {
         if !matches!(self.mode, RunMode::Consumer | RunMode::Both) || self.reqs.is_empty() {
             return;
@@ -2129,12 +2156,26 @@ impl Device {
             .values()
             .any(|s| s.role == Role::Consumer && s.stage != Stage::Failed && s.stage != Stage::Closed);
         if has_consumer {
+            self.discover_attempt = 0;
             return;
         }
-        if self.discovery_started && now < self.last_discover_ms + 1000 {
+        if !self.discovery_started {
+            // FR-096：首次宣告前先等一段由 DID 派生的随机抖动，避免同时上线撞车。
+            if now < self.start_ms + self.discover_jitter_ms {
+                return;
+            }
+        } else if now < self.last_discover_ms + self.discover_interval() {
             return;
         }
         self.discovery_started = true;
+        self.discover_attempt = self.discover_attempt.saturating_add(1);
+        self.counters.discover_backoff_max_ms = self
+            .counters
+            .discover_backoff_max_ms
+            .max(self.discover_interval());
+        if self.discover_attempt > 1 {
+            self.counters.discover_retries += 1;
+        }
         self.last_discover_ms = now;
         let txn = self.next_txn();
         let mut w = TlvWriter::new();
@@ -2269,6 +2310,7 @@ impl Device {
                 v.quality = quality::BAD;
             }
             self.discovery_started = false;
+            self.discover_attempt = 0;
             self.last_discover_ms = now;
         } else if let Some(owner) = self.owner.clone() {
             if owner.peer == peer {
@@ -3663,6 +3705,7 @@ impl Device {
                     }
                     self.counters.binds_ok += 1;
                     self.discovery_started = false;
+                    self.discover_attempt = 0;
                     let txn = self.next_txn();
                     let mut w = TlvWriter::new();
                     w.put_u16(index, sub, tlv_type::INDEX, index);
