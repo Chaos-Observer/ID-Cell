@@ -322,6 +322,8 @@ pub struct DeviceCounters {
     pub stale_events: u64,
     /// 提供方主动发出的 STALE 帧数（FR-042）。
     pub stale_sent: u64,
+    /// 因 nonce 重复被判为重放而拒绝的 AUTH 次数（SEC-008）。
+    pub auth_replays: u64,
     pub session_timeouts: u64,
     /// 主动声明离线时发出的 OFFLINE 帧数（FR-046）。
     pub offline_sent: u64,
@@ -750,6 +752,8 @@ pub struct Device {
     pub pending_cmds: Vec<PendingCmd>,
     /// 命令编号计数器（COMMAND_ID）。
     pub next_cmd_id: u32,
+    /// 已消费的鉴权 nonce → 到期时刻；重放同一 nonce 直接拒绝（SEC-008）。
+    pub used_nonces: BTreeMap<[u8; 16], u64>,
     /// 控制面重复帧去重表：`(对端, TXN, 类型, 分片号)` → 首次处理时刻。
     /// 分片号参与键：同一 TXN 的多片 HELLO 是不同帧，不能被去重。
     pub dup_seen: BTreeMap<(Did, u16, u8, u8), u64>,
@@ -843,6 +847,7 @@ impl Device {
             group_epoch: 1,
             pending_cmds: Vec::new(),
             next_cmd_id: 1,
+            used_nonces: BTreeMap::new(),
             dup_seen: BTreeMap::new(),
             dup_reply: BTreeMap::new(),
         }
@@ -1101,7 +1106,7 @@ impl Device {
         }
         let session_id = sess.contract.as_ref().map(|c| c.session_id).unwrap_or(0);
         let txn = self.next_txn();
-        let nonce = make_nonce(self.did, now, txn);
+        let nonce = make_nonce(&self.key, self.did, now, txn);
         let proof = auth_proof(&self.key, &nonce, session_id, self.did, peer);
         let mut w = TlvWriter::new();
         w.field_u16(tlv_type::GROUP_ID, gid);
@@ -1396,7 +1401,7 @@ impl Device {
             s.last_rx_ms = now;
         }
         let txn = self.next_txn();
-        let nonce = make_nonce(self.did, now, txn);
+        let nonce = make_nonce(&self.key, self.did, now, txn);
         let proof = auth_proof(&self.key, &nonce, session_id, self.did, f.src);
         let mut rw = TlvWriter::new();
         rw.put_u16(index, sub, tlv_type::INDEX, index);
@@ -2506,6 +2511,15 @@ impl Device {
     // ------------------------------------------------------------ 接收
 
     pub fn on_frame(&mut self, now: u64, f: Frame) -> Vec<Action> {
+        self.on_frame_inner(now, f, true)
+    }
+
+    /// 攻击者重放：跳过链路去重，直接进入协议处理，由 nonce 表判定（SEC-008）。
+    pub fn on_frame_replay(&mut self, now: u64, f: Frame) -> Vec<Action> {
+        self.on_frame_inner(now, f, false)
+    }
+
+    fn on_frame_inner(&mut self, now: u64, f: Frame, dedup: bool) -> Vec<Action> {
         let mut out = Vec::new();
         self.counters.rx += 1;
         if !self.powered {
@@ -2558,7 +2572,7 @@ impl Device {
         // 链路重传会带来重复帧：控制面同一 (对端, TXN, 类型) 只处理一次，
         // 重复请求仅重放上次应答，既不回退状态也不重复计数。
         let mut dup_key = None;
-        if f.flags & FLAG_NEEDACK != 0 {
+        if dedup && f.flags & FLAG_NEEDACK != 0 {
             let frag = decode_tlvs(&f.payload)
                 .ok()
                 .and_then(|t| get_u8(&t, tlv_type::DESC_FRAG_IDX))
@@ -3251,7 +3265,7 @@ impl Device {
             contract.index = sess.target.map(|t| t.0).unwrap_or(0);
             contract.sub = sess.target.map(|t| t.1).unwrap_or(0);
             let txn = self.next_txn();
-            let nonce = make_nonce(self.did, now, txn);
+            let nonce = make_nonce(&self.key, self.did, now, txn);
             let proof = auth_proof(&self.key, &nonce, contract.session_id, self.did, f.src);
             if let Some(s) = self.sessions.get_mut(&f.src) {
                 s.stage = Stage::Authenticating;
@@ -3478,10 +3492,17 @@ impl Device {
             .map(|t| t.value.clone())
             .unwrap_or_default();
         let session_id = get_u64(&tlvs, tlv_type::SESSION_ID).unwrap_or(0);
-        let ok = nonce.len() == 16
+        let nonce_arr: Option<[u8; 16]> = nonce.as_slice().try_into().ok();
+        let ok = nonce_arr.is_some()
             && got.len() == 16
-            && auth_proof(&self.key, &nonce[..16].try_into().unwrap(), session_id, f.src, self.did)
-                == got[..16];
+            && auth_proof(&self.key, &nonce_arr.unwrap(), session_id, f.src, self.did) == got[..16];
+        // SEC-008：nonce 一次性使用。重放直接拒绝，且不改动既有会话状态。
+        if ok && self.used_nonces.contains_key(&nonce_arr.unwrap()) {
+            self.counters.auth_replays += 1;
+            // 静默丢弃：不应答，避免把伪造帧的失败结果回给真实对端而误杀既有会话。
+            out.push(self.trace("auth_replay", f.src, "重复 nonce → 拒绝重放"));
+            return;
+        }
         let code = if ok { ErrCode::Ok } else { ErrCode::Perm };
         if !ok {
             self.counters.binds_fail += 1;
@@ -3493,12 +3514,26 @@ impl Device {
         } else if let Some(s) = self.sessions.get_mut(&f.src) {
             s.stage = Stage::Authed;
         }
+        if ok {
+            if let Some(n) = nonce_arr {
+                self.used_nonces.insert(n, now + 300_000);
+                self.used_nonces.retain(|_, exp| *exp > now);
+            }
+        }
         let mut w = TlvWriter::new();
         w.field_u8(tlv_type::RESULT, code as u8);
         w.field_u64(tlv_type::SESSION_ID, session_id);
         w.field_u32(tlv_type::DESC_VER, self.desc_version);
         w.field_u32(tlv_type::DESC_CRC, self.desc_crc);
-        out.push(self.frame(now, ftype::AUTH, f.src, f.txn, w.finish()));
+        // 鉴权结果帧必须带 HMAC，避免结果被伪造。
+        out.push(self.frame_flags(
+            now,
+            ftype::AUTH,
+            f.src,
+            f.txn,
+            w.finish(),
+            idcell_core::consts::FLAG_AUTH,
+        ));
     }
 
     fn on_bind(&mut self, now: u64, f: &Frame, out: &mut Vec<Action>) {
@@ -4968,14 +5003,15 @@ fn get_str(tlvs: &[idcell_core::Tlv], typ: u8) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-fn make_nonce(did: Did, now: u64, txn: u16) -> [u8; 16] {
+/// 生成 nonce：用本设备密钥做 HMAC，未持有密钥的第三方无法预测（SEC-008）。
+fn make_nonce(key: &[u8], did: Did, now: u64, txn: u16) -> [u8; 16] {
+    let mut msg = Vec::with_capacity(18);
+    msg.extend_from_slice(&did.0);
+    msg.extend_from_slice(&now.to_be_bytes());
+    msg.extend_from_slice(&txn.to_be_bytes());
+    let mac = hmac_sha256(key, &msg);
     let mut n = [0u8; 16];
-    n[..8].copy_from_slice(&did.0);
-    let x = now
-        .rotate_left(17)
-        .wrapping_mul(0x9E37_79B9)
-        .wrapping_add(txn as u64);
-    n[8..].copy_from_slice(&x.to_be_bytes());
+    n.copy_from_slice(&mac[..16]);
     n
 }
 

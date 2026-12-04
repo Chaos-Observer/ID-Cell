@@ -277,6 +277,8 @@ pub struct World {
     medium: VecDeque<MediumView>,
     /// 介质传播累计条数（含被挤出缓存的记录）。
     medium_total: u64,
+    /// 设备最近一次收到的 AUTH 帧原文，供重放注入。
+    auth_rx: BTreeMap<usize, Vec<u8>>,
 }
 
 impl World {
@@ -317,6 +319,7 @@ impl World {
             bus_arb: BTreeMap::new(),
             medium: VecDeque::new(),
             medium_total: 0,
+            auth_rx: BTreeMap::new(),
         }
     }
 
@@ -1584,6 +1587,10 @@ impl World {
                 if !frame.dst.is_broadcast() && frame.dst != self.devices[to].did {
                     return;
                 }
+                if frame.frame_type == ftype::AUTH {
+                    // 留一份原文，供 replay_auth 注入（验证 nonce 防重放）。
+                    self.auth_rx.insert(to, bytes.clone());
+                }
                 // 链路级 ACK：清除匹配的待确认帧，避免无谓重传。
                 if frame.frame_type == ftype::ACK && has_link_ack(&frame.payload) {
                     self.clear_link_pending(frame.src, frame.dst, frame.txn);
@@ -2336,6 +2343,29 @@ impl World {
     /// 主动声明离线时发出的 OFFLINE 帧数（FR-046）。
     pub fn total_offline_sent(&self) -> u64 {
         self.devices.iter().map(|d| d.counters.offline_sent).sum()
+    }
+
+    /// 因 nonce 重复被拒绝的 AUTH 次数（SEC-008）。
+    pub fn total_auth_replays(&self) -> u64 {
+        self.devices.iter().map(|d| d.counters.auth_replays).sum()
+    }
+
+    /// 把之前捕获的 AUTH 帧原样重放给该设备（跳过链路去重），验证 nonce 防重放。
+    pub fn replay_auth(&mut self, device: &str) -> bool {
+        let Some(di) = self.resolve(device) else {
+            return false;
+        };
+        let Some(bytes) = self.auth_rx.get(&di).cloned() else {
+            return false;
+        };
+        let key = self.devices[di].key.clone();
+        let Ok((frame, _)) = Frame::decode_with_key(&bytes, Some(&key)) else {
+            return false;
+        };
+        let now = self.now_ms;
+        let actions = self.devices[di].on_frame_replay(now, frame);
+        self.apply_actions(di, actions);
+        true
     }
 
     pub fn total_timeouts(&self) -> u64 {

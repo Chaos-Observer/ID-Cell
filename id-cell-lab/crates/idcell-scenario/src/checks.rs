@@ -59,6 +59,7 @@ fn counter(world: &World, kind: &str) -> Option<u64> {
         "stale_events" => world.total_stale_events(),
         "stale_sent" => world.total_stale_sent(),
         "offline_sent" => world.total_offline_sent(),
+        "auth_replays" => world.total_auth_replays(),
         "timeouts" => world.total_timeouts(),
         "writes_ok" => world.total_writes_ok(),
         "writes_rejected" => world.total_writes_rejected(),

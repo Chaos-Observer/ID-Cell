@@ -102,6 +102,7 @@ pub fn apply_fault(world: &mut World, f: &FaultDef) -> Result<(), String> {
         "rx_on" => world.set_device_rx(&f.device, true),
         "power_off" => world.set_device_power(&f.device, false),
         "power_on" => world.set_device_power(&f.device, true),
+        "replay_auth" => world.replay_auth(&f.device),
         "read" => world.request_read(&f.device, &f.peer, f.index, f.sub),
         "write" => world.request_write_in(
             &f.device,
