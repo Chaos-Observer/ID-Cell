@@ -253,6 +253,9 @@ pub struct Lease {
     pub sub: u8,
 }
 
+/// 协议保留的只读时钟计数服务点（FR-107）。
+pub const CLOCK_INDEX: u16 = 0xFE00;
+
 #[derive(Debug, Clone)]
 pub struct Session {
     pub peer: Did,
@@ -280,6 +283,14 @@ pub struct Session {
     pub bind_phase: u8,
     /// 本次会话是否复用了公共描述缓存（FR-028）。
     pub resumed: bool,
+    /// 时钟测量发起时刻（ms），用于算 RTT（FR-109）。
+    pub clock_t0_ms: u64,
+    /// 读数补偿偏移 θ（ns），仅消费侧使用（FR-110/FR-111）。
+    pub clock_offset_ns: i64,
+    /// 已建立映射的 epoch；0 表示尚未建立（FR-111）。
+    pub clock_epoch: u16,
+    /// 偏移不确定度上界（ns）（NFR-062）。
+    pub clock_unc_ns: u64,
 }
 
 impl Session {
@@ -308,6 +319,10 @@ impl Session {
             nonce: [0; 16],
             bind_phase: 0,
             resumed: false,
+            clock_t0_ms: 0,
+            clock_offset_ns: 0,
+            clock_epoch: 0,
+            clock_unc_ns: 0,
         }
     }
 }
@@ -324,6 +339,12 @@ pub struct DeviceCounters {
     pub stale_sent: u64,
     /// 因 nonce 重复被判为重放而拒绝的 AUTH 次数（SEC-008）。
     pub auth_replays: u64,
+    /// 发起的时钟读数测量次数（FR-109）。
+    pub clock_probes: u64,
+    /// 完成/应答的时钟读数次数（FR-108）。
+    pub clock_responses: u64,
+    /// 因跨 epoch 拒绝读数补偿的次数（FR-111）。
+    pub clock_epoch_rejects: u64,
     pub session_timeouts: u64,
     /// 主动声明离线时发出的 OFFLINE 帧数（FR-046）。
     pub offline_sent: u64,
@@ -620,6 +641,10 @@ pub struct DeviceSpec {
     pub alarms: Vec<AlarmDef>,
     /// 点位历史缓存深度（每条点位保留的采样数）。
     pub hist_cap: u32,
+    /// 声明 time-probe profile：提供只读时钟服务点 0xFE00（FR-107）。
+    pub time_probe: bool,
+    /// 时钟计数节拍（ns），由设备声明；默认 1 ms（FR-108）。
+    pub clock_tick_ns: u32,
 }
 
 impl DeviceSpec {
@@ -644,6 +669,8 @@ impl DeviceSpec {
             actuators: BTreeMap::new(),
             alarms: Vec::new(),
             hist_cap: 240,
+            time_probe: false,
+            clock_tick_ns: 1_000_000,
         }
     }
 }
@@ -727,6 +754,13 @@ pub struct Device {
     /// 点位历史环形缓存。
     pub hist: BTreeMap<(u16, u8), VecDeque<HistPoint>>,
     pub hist_cap: u32,
+    /// 见 `DeviceSpec::time_probe`（FR-107）。
+    pub time_probe: bool,
+    /// 时钟计数节拍（ns），默认 1 ms（FR-108）。
+    pub clock_tick_ns: u32,
+    /// 计数纪元：上电/计数初始化时递增（FR-108）。
+    pub clock_epoch: u16,
+    /// 已用鉴权 nonce → 到期时刻。
     /// 应用层行为规则与运行状态（规则触发节流 / 上次输出）。
     pub rules: Vec<LogicRule>,
     pub logic_state: Vec<LogicState>,
@@ -833,6 +867,9 @@ impl Device {
             alarm_states: BTreeMap::new(),
             hist: BTreeMap::new(),
             hist_cap: spec.hist_cap,
+            time_probe: spec.time_probe,
+            clock_tick_ns: spec.clock_tick_ns.max(1),
+            clock_epoch: 1,
             logic_state: vec![LogicState::default(); spec.rules.len()],
             rules: spec.rules,
             queries: BTreeMap::new(),
@@ -3904,6 +3941,37 @@ impl Device {
             return;
         };
         let (index, sub) = (t.as_u16().unwrap_or(0), t.sub);
+        // FR-107/FR-108：保留时钟服务点 0xFE00 只读返回 15 B CLOCK 记录。
+        if index == CLOCK_INDEX {
+            if !self.time_probe {
+                self.send_error(now, f.src, ErrCode::NoDev, "未声明 time-probe profile", out);
+                return;
+            }
+            let counter = now
+                .saturating_mul(1_000_000)
+                .checked_div(self.clock_tick_ns as u64)
+                .unwrap_or(0);
+            let mut rec = Vec::with_capacity(15);
+            rec.extend_from_slice(&counter.to_be_bytes());
+            rec.extend_from_slice(&self.clock_tick_ns.to_be_bytes());
+            rec.extend_from_slice(&self.clock_epoch.to_be_bytes());
+            rec.push(quality::GOOD);
+            let mut w = TlvWriter::new();
+            w.put_u16(CLOCK_INDEX, 0, tlv_type::INDEX, CLOCK_INDEX);
+            w.field_u8(tlv_type::RESULT, ErrCode::Ok as u8);
+            let _ = w.raw_put(CLOCK_INDEX, 0, tlv_type::VALUE, &rec);
+            out.push(self.frame(now, ftype::ACK, f.src, f.txn, w.finish()));
+            self.counters.clock_responses += 1;
+            out.push(self.trace(
+                "clock_read",
+                f.src,
+                format!(
+                    "返回 CLOCK 记录 counter={counter} tick={} ns epoch={}",
+                    self.clock_tick_ns, self.clock_epoch
+                ),
+            ));
+            return;
+        }
         let cap = match self.cap(index, sub) {
             Some(c) if c.readable() => c.clone(),
             _ => {
@@ -4608,6 +4676,53 @@ impl Device {
         let Some(sess) = self.sessions.get(&f.src).cloned() else {
             return;
         };
+        // FR-109/FR-110：单跳测量用发起端单侧时钟算 RTT 与偏移 θ。
+        if code == ErrCode::Ok && get_u16(&tlvs, tlv_type::INDEX) == Some(CLOCK_INDEX) {
+            let Some(v) = tlvs.iter().find(|t| t.typ == tlv_type::VALUE) else {
+                return;
+            };
+            if v.value.len() != 15 || sess.role != Role::Consumer {
+                return;
+            }
+            let counter = u64::from_be_bytes(v.value[0..8].try_into().unwrap());
+            let tick_ns = u32::from_be_bytes(v.value[8..12].try_into().unwrap());
+            let epoch = u16::from_be_bytes(v.value[12..14].try_into().unwrap());
+            let q = v.value[14];
+            let t0_ns = sess.clock_t0_ms.saturating_mul(1_000_000) as i128;
+            let t1_ns = now.saturating_mul(1_000_000) as i128;
+            let rtt_ns = (t1_ns - t0_ns).max(0);
+            let theta = (counter as i128) * (tick_ns as i128) - (t0_ns + rtt_ns / 2);
+            // FR-111：跨 epoch 的计数不得参与补偿。
+            if sess.clock_epoch != 0 && sess.clock_epoch != epoch {
+                self.counters.clock_epoch_rejects += 1;
+                out.push(self.trace(
+                    "clock_epoch_reject",
+                    f.src,
+                    format!(
+                        "epoch {epoch} 与已建立映射 {} 不一致，拒绝补偿",
+                        sess.clock_epoch
+                    ),
+                ));
+            } else {
+                let unc_ns = (tick_ns as u64).max(1_000_000);
+                if let Some(s) = self.sessions.get_mut(&f.src) {
+                    s.clock_epoch = epoch;
+                    s.clock_offset_ns =
+                        theta.clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+                    s.clock_unc_ns = unc_ns;
+                }
+                self.counters.clock_responses += 1;
+                out.push(self.trace(
+                    "clock_probe",
+                    f.src,
+                    format!(
+                        "counter={counter} tick={tick_ns} ns epoch={epoch} q={q} RTT={} ms θ={theta} ns ±{unc_ns} ns",
+                        rtt_ns / 1_000_000
+                    ),
+                ));
+            }
+            return;
+        }
         if code != ErrCode::Ok {
             if sess.role == Role::Consumer {
                 self.counters.writes_rejected += 1;
@@ -4829,6 +4944,18 @@ impl Device {
         vec![self.frame(now, ftype::READ, peer, txn, w.finish())]
     }
 
+    /// 发起单跳时钟测量：复用 READ 读取 0xFE00，记录发起时刻 t0（FR-109）。
+    pub fn request_clock_probe(&mut self, now: u64, peer: Did) -> Vec<Action> {
+        if let Some(s) = self.sessions.get_mut(&peer) {
+            s.clock_t0_ms = now;
+        }
+        self.counters.clock_probes += 1;
+        let mut w = TlvWriter::new();
+        w.put_u16(CLOCK_INDEX, 0, tlv_type::INDEX, CLOCK_INDEX);
+        let txn = self.next_txn();
+        vec![self.frame(now, ftype::READ, peer, txn, w.finish())]
+    }
+
     pub fn request_write(
         &mut self,
         now: u64,
@@ -4955,6 +5082,10 @@ impl Device {
 
     /// 电源开关：断电后不再参与任何收发与定时行为。
     pub fn set_power(&mut self, on: bool) {
+        // FR-108：重启（上电）即递增计数纪元，旧 epoch 的样本不得再参与补偿。
+        if on && !self.powered {
+            self.clock_epoch = self.clock_epoch.wrapping_add(1).max(1);
+        }
         self.powered = on;
         if !on {
             self.presence = 1;

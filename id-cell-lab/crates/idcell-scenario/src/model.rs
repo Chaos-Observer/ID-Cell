@@ -374,6 +374,10 @@ pub struct DeviceDef {
     pub bus_master: bool,
     /// 共享总线发送优先级（0 最高，默认 16）。
     pub bus_priority: u8,
+    /// 声明 time-probe profile：提供只读时钟服务点 0xFE00。
+    pub time_probe: bool,
+    /// 时钟计数节拍（ns），默认 1 ms。
+    pub clock_tick_ns: u32,
     pub caps: Vec<CapDef>,
     pub reqs: Vec<ReqDef>,
     pub sims: Vec<SimDef>,
@@ -400,6 +404,8 @@ impl DeviceDef {
         spec.prof = self.prof;
         spec.bus_master = self.bus_master;
         spec.bus_priority = self.bus_priority;
+        spec.time_probe = self.time_probe;
+        spec.clock_tick_ns = self.clock_tick_ns;
         spec.key = self
             .key
             .as_ref()
@@ -829,6 +835,8 @@ fn parse_device(v: &Json, index: usize) -> Result<DeviceDef, String> {
         },
         bus_master: v.bool_field("bus_master").unwrap_or(false),
         bus_priority: v.u64_field("bus_priority").unwrap_or(16) as u8,
+        time_probe: v.bool_field("time_probe").unwrap_or(false),
+        clock_tick_ns: v.u64_field("clock_tick_ns").unwrap_or(1_000_000) as u32,
         caps,
         reqs,
         sims,

@@ -331,6 +331,19 @@ pub fn validate(sc: &Scenario) -> ValidationReport {
         let limits = profile.limits();
         let scope = format!("{}/{}", d.name, profile.name());
 
+        // FR-107：0xFE00–0xFEFF 为协议保留服务点，用户能力点不得占用。
+        for c in &d.caps {
+            if (0xFE00..=0xFEFF).contains(&c.index) {
+                err(
+                    &mut report,
+                    &scope,
+                    format!(
+                        "能力点索引 0x{:04X} 落在协议保留区 0xFE00–0xFEFF",
+                        c.index
+                    ),
+                );
+            }
+        }
         if b.caps > limits.max_caps {
             warn(
                 &mut report,

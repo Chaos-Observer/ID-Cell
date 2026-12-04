@@ -2350,6 +2350,40 @@ impl World {
         self.devices.iter().map(|d| d.counters.auth_replays).sum()
     }
 
+    pub fn total_clock_probes(&self) -> u64 {
+        self.devices.iter().map(|d| d.counters.clock_probes).sum()
+    }
+
+    pub fn total_clock_responses(&self) -> u64 {
+        self.devices.iter().map(|d| d.counters.clock_responses).sum()
+    }
+
+    pub fn total_clock_epoch_rejects(&self) -> u64 {
+        self.devices.iter().map(|d| d.counters.clock_epoch_rejects).sum()
+    }
+
+    /// 最近一次读数补偿偏移的绝对值（ns）。
+    pub fn clock_offset_abs_ns(&self) -> u64 {
+        self.devices
+            .iter()
+            .flat_map(|d| d.sessions.values())
+            .map(|s| s.clock_offset_ns.unsigned_abs())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// 单跳时钟测量：消费方读提供方的 0xFE00（FR-109）。
+    pub fn probe_clock(&mut self, consumer: &str, provider: &str) -> bool {
+        let (Some(ci), Some(pi)) = (self.resolve(consumer), self.resolve(provider)) else {
+            return false;
+        };
+        let peer = self.devices[pi].did;
+        let now = self.now_ms;
+        let actions = self.devices[ci].request_clock_probe(now, peer);
+        self.apply_actions(ci, actions);
+        true
+    }
+
     /// 把之前捕获的 AUTH 帧原样重放给该设备（跳过链路去重），验证 nonce 防重放。
     pub fn replay_auth(&mut self, device: &str) -> bool {
         let Some(di) = self.resolve(device) else {
