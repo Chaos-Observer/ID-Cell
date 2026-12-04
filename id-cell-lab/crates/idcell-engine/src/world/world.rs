@@ -937,6 +937,107 @@ impl World {
         d.last_offline_reason.map(|c| (c, d.last_offline_ok_ms))
     }
 
+    /// 触发本机凭证轮换（SEC-049）。
+    pub fn rotate_credential(&mut self, device: &str) -> bool {
+        let Some(di) = self.resolve(device) else {
+            return false;
+        };
+        let now = self.now_ms;
+        let actions = self.devices[di].rotate_credential(now);
+        self.apply_actions(di, actions);
+        self.schedule_wake(di);
+        true
+    }
+
+    /// 触发本机凭证撤销（SEC-049）。
+    pub fn revoke_credential(&mut self, device: &str) -> bool {
+        let Some(di) = self.resolve(device) else {
+            return false;
+        };
+        let now = self.now_ms;
+        let actions = self.devices[di].revoke_credential(now);
+        self.apply_actions(di, actions);
+        self.schedule_wake(di);
+        true
+    }
+
+    /// 模拟审计写入失败（SEC-051）：业务不中断，失败被计数。
+    pub fn set_audit_fail(&mut self, device: &str, fail: bool) -> bool {
+        let Some(di) = self.resolve(device) else {
+            return false;
+        };
+        self.devices[di].set_audit_fail(fail);
+        true
+    }
+
+    /// 导出本机审计（JSON Lines，离线可读，SEC-051/052）。
+    pub fn audit_export(&self) -> String {
+        let mut s = String::new();
+        for d in &self.devices {
+            for e in &d.audit {
+                s.push_str(&e.to_json());
+                s.push('\n');
+            }
+        }
+        s
+    }
+
+    /// 指定操作类型的审计条目数（SEC-049）。
+    pub fn audit_op_count(&self, op: u8) -> u64 {
+        self.devices
+            .iter()
+            .map(|d| d.audit.iter().filter(|e| e.operation == op).count() as u64)
+            .sum()
+    }
+
+    /// 指定设备上的审计条目数（SEC-050 逐跳留痕）。
+    pub fn audit_device_count(&self, device: &str) -> u64 {
+        self.device(device).map(|d| d.audit.len() as u64).unwrap_or(0)
+    }
+
+    /// 以某设备为发起方（source_id）的审计条目数，覆盖“只记源设备不记中间节点”的缺口（SEC-050）。
+    pub fn audit_actor_count(&self, device: &str) -> u64 {
+        let Some(d) = self.device(device) else {
+            return 0;
+        };
+        let did = d.did;
+        self.devices
+            .iter()
+            .map(|dev| dev.audit.iter().filter(|e| e.actor == did).count() as u64)
+            .sum()
+    }
+
+    /// 审计写入失败累计次数（SEC-051）。
+    pub fn audit_failures_total(&self) -> u64 {
+        self.devices.iter().map(|d| d.audit_failures).sum()
+    }
+
+    /// 五要素不完整的审计条目数，正常应为 0（SEC-049）。
+    pub fn audit_incomplete_total(&self) -> u64 {
+        self.devices
+            .iter()
+            .flat_map(|d| d.audit.iter())
+            .filter(|e| !e.complete())
+            .count() as u64
+    }
+
+    /// 导出文本中命中密钥材料（key/nonce/hmac）的次数，正常应为 0（SEC-051）。
+    pub fn audit_secret_hits(&self) -> u64 {
+        let export = self.audit_export();
+        let mut hits = 0;
+        for d in &self.devices {
+            if !d.key.is_empty() {
+                let text = String::from_utf8_lossy(&d.key);
+                if !text.is_empty() {
+                    hits += export.matches(text.as_ref()).count() as u64;
+                }
+            }
+        }
+        hits
+            + export.matches("\"nonce\"").count() as u64
+            + export.matches("\"hmac\"").count() as u64
+    }
+
     /// 某设备最近一次查询聚合到的应答条数（断言/接口用）。
     pub fn query_reply_count(&self, device: &str) -> u64 {
         self.device(device)

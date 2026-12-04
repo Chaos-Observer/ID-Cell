@@ -109,6 +109,9 @@ pub fn apply_fault(world: &mut World, f: &FaultDef) -> Result<(), String> {
                 .unwrap_or(idcell_core::consts::offline_reason::POLICY_REJECTED);
             world.force_offline(&f.device, code)
         }
+        "cred_rotate" => world.rotate_credential(&f.device),
+        "cred_revoke" => world.revoke_credential(&f.device),
+        "audit_fail" => world.set_audit_fail(&f.device, f.fail),
         "time_probe" => world.probe_clock(&f.device, &f.peer),
         "read" => world.request_read(&f.device, &f.peer, f.index, f.sub),
         "write" => world.request_write_in(

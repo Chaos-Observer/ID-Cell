@@ -1,11 +1,14 @@
 //! ID-CELL 仿真引擎。
 
+pub mod audit;
 pub mod device;
+
 pub mod link;
 pub mod rng;
 pub mod trace;
 pub mod world;
 
+pub use audit::{audit_op, AuditEntry};
 pub use device::{
     ActState, Actuator, Action, AlarmDef, AlarmState, Contract, Device, DeviceCounters, DeviceSpec,
     DeviceState, Lease, LogicKind, LogicRule, LogicState, PointSim, QueryReply, QuerySession,

@@ -19,9 +19,13 @@
 //!   contract_unit —— 会话契约协商出的单位（expected 字段）
 //!   offline_reason —— 收到的离线事件按原因码计数（field 为原因名，NFR-042）
 //!   offline_last_ok —— 某设备最近一次离线的原因码与最后成功交互时刻（NFR-042）
+//!   audit_op     —— 审计按操作类型计数（field: auth_ok/auth_fail/authz_change/lease_grant/
+//!                   lease_release/lease_preempt/config_write/cred_rotate/cred_revoke/deny/forward）
+//!   audit_device —— 某设备上的审计条目数（SEC-050 逐跳留痕）
+//!   audit_failures / audit_incomplete / audit_export / audit_secret —— 审计完整性检查（SEC-051）
 
 use crate::model::AssertDef;
-use idcell_engine::{json_escape, Stage, World};
+use idcell_engine::{audit_op, json_escape, Stage, World};
 
 #[derive(Debug, Clone)]
 pub struct AssertResult {
@@ -348,6 +352,52 @@ pub fn evaluate_one(world: &World, def: &AssertDef) -> AssertResult {
                     );
                 }
             }
+        }
+        "audit_op" => match audit_op::from_name(&def.field) {
+            Some(op) => {
+                let count = world.audit_op_count(op) as f64;
+                result.passed = compare(&def.op, count, def.value, def.tolerance);
+                result.detail = format!(
+                    "审计 {}（{}）计数 {count} {} {}",
+                    def.field, op, def.op, def.value
+                );
+            }
+            None => {
+                result.detail = format!("未知审计操作 {}", def.field);
+            }
+        },
+        "audit_device" => {
+            let count = world.audit_device_count(&def.device) as f64;
+            result.passed = compare(&def.op, count, def.value, def.tolerance);
+            result.detail = format!("{} 审计条目 {count} {} {}", def.device, def.op, def.value);
+        }
+        "audit_actor" => {
+            let count = world.audit_actor_count(&def.device) as f64;
+            result.passed = compare(&def.op, count, def.value, def.tolerance);
+            result.detail = format!(
+                "{} 作为 source_id 的审计条目 {count} {} {}",
+                def.device, def.op, def.value
+            );
+        }
+        "audit_failures" => {
+            let count = world.audit_failures_total() as f64;
+            result.passed = compare(&def.op, count, def.value, def.tolerance);
+            result.detail = format!("审计写入失败 {count} {} {}", def.op, def.value);
+        }
+        "audit_incomplete" => {
+            let count = world.audit_incomplete_total() as f64;
+            result.passed = compare(&def.op, count, def.value, def.tolerance);
+            result.detail = format!("五要素不完整条目 {count} {} {}", def.op, def.value);
+        }
+        "audit_export" => {
+            let bytes = world.audit_export().len() as f64;
+            result.passed = compare(&def.op, bytes, def.value, def.tolerance);
+            result.detail = format!("审计导出长度 {bytes} {} {}", def.op, def.value);
+        }
+        "audit_secret" => {
+            let hits = world.audit_secret_hits() as f64;
+            result.passed = compare(&def.op, hits, def.value, def.tolerance);
+            result.detail = format!("审计导出命中密钥材料 {hits} {} {}", def.op, def.value);
         }
         "contract" => {            let Some(c) = world.contract_of(&def.device, &def.peer) else {
                 result.detail = format!("{}/{} 无契约", def.device, def.peer);

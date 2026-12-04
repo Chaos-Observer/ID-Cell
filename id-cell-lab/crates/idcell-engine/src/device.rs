@@ -1,5 +1,6 @@
 //! 虚拟设备：能力/需求、六段管道状态机、运行期租约/心跳/发布/抢占。
 
+use crate::audit::{audit_op, AuditEntry};
 use idcell_core::consts::{
     bind_phase, dtype, err_field, ftype, group_phase, offline_reason, query_mode, quality,
     response_mode, tlv_type, CONFIG_MIN_PERM, DISCOVER_PROBE, FLAG_COMPRESS, FLAG_ENCRYPT,
@@ -889,6 +890,12 @@ pub struct Device {
     pub last_offline_reason: Option<u8>,
     /// 最近一次 OFFLINE 携带的“最后一次成功交互时刻”（ms）（NFR-042）。
     pub last_offline_ok_ms: u64,
+    /// 安全审计环形记录（SEC-049）。
+    pub audit: Vec<AuditEntry>,
+    pub audit_cap: usize,
+    /// 模拟审计写入失败：只计数、不阻断业务（SEC-051）。
+    pub audit_write_fail: bool,
+    pub audit_failures: u64,
 }
 
 impl Device {
@@ -994,6 +1001,10 @@ impl Device {
             dup_reply: BTreeMap::new(),
             last_offline_reason: None,
             last_offline_ok_ms: 0,
+            audit: Vec::new(),
+            audit_cap: 4096,
+            audit_write_fail: false,
+            audit_failures: 0,
         }
     }
 
@@ -1508,6 +1519,16 @@ impl Device {
             w.field_u8(err_field::CURRENT, current_perm);
             w.field_str(err_field::REASON, "配置项需要更高实权限");
             out.push(self.frame(now, ftype::ERROR, f.src, f.txn, w.finish()));
+            self.audit(
+                now,
+                f.src,
+                audit_op::DENY,
+                index,
+                sub,
+                required,
+                current_perm,
+                ErrCode::Perm,
+            );
             out.push(self.trace(
                 "config_reject",
                 f.src,
@@ -1523,6 +1544,17 @@ impl Device {
             c.perm = new_perm;
         }
         self.counters.config_ok += 1;
+        // SEC-049：配置写入留审计。
+        self.audit(
+            now,
+            f.src,
+            audit_op::CONFIG_WRITE,
+            index,
+            sub,
+            required,
+            new_perm,
+            ErrCode::Ok,
+        );
         // CONFIG 生效后主动重协商：换发新 grant_epoch 并发出受 HMAC 保护的 RENEGOTIATE（SEC-025）。
         self.grant_epoch = self.grant_epoch.wrapping_add(1).max(1);
         let epoch = self.grant_epoch;
@@ -3764,6 +3796,17 @@ impl Device {
         w.field_str(tlv_type::UNIT, &cap.unit);
         w.field_u8(tlv_type::DTYPE, neg_dtype);
         w.field_u8(tlv_type::SCALE, cap.scale_exp);
+        // SEC-049：授权变更（协商授予的 perm）必须留审计。
+        self.audit(
+            now,
+            f.src,
+            audit_op::AUTHZ_CHANGE,
+            index,
+            sub,
+            cap.perm,
+            cap.perm,
+            ErrCode::Ok,
+        );
         out.push(self.frame(now, ftype::NEGOTIATE, f.src, f.txn, w.finish()));
         out.push(self.trace(
             "negotiated",
@@ -3867,6 +3910,25 @@ impl Device {
             return;
         }
         let code = if ok { ErrCode::Ok } else { ErrCode::Perm };
+        let (auth_idx, auth_sub) = self
+            .sessions
+            .get(&f.src)
+            .and_then(|s| s.target)
+            .unwrap_or((0, 0));
+        self.audit(
+            now,
+            f.src,
+            if ok {
+                audit_op::AUTH_OK
+            } else {
+                audit_op::AUTH_FAIL
+            },
+            auth_idx,
+            auth_sub,
+            0,
+            if ok { 0xFF } else { 0 },
+            code,
+        );
         if !ok {
             self.counters.binds_fail += 1;
             if let Some(s) = self.sessions.get_mut(&f.src) {
@@ -4062,6 +4124,16 @@ impl Device {
                                 w.put_u16(existing.index, existing.sub, tlv_type::INDEX, existing.index);
                                 w.field_str(tlv_type::STR, "新的更高优先 owner 请求接管");
                                 out.push(self.frame(now, ftype::PREEMPT, existing.peer, txn, w.finish()));
+                                self.audit(
+                                    now,
+                                    f.src,
+                                    audit_op::LEASE_PREEMPT,
+                                    existing.index,
+                                    existing.sub,
+                                    0,
+                                    0,
+                                    ErrCode::Ok,
+                                );
                                 out.push(self.trace(
                                     "preempt",
                                     existing.peer,
@@ -4105,6 +4177,18 @@ impl Device {
                 } else {
                     0
                 };
+                // SEC-049：租约授予留审计（请求 perm 与授予 perm 一并记录）。
+                let granted = self.cap(index, sub).map(|c| c.perm).unwrap_or(0);
+                self.audit(
+                    now,
+                    f.src,
+                    audit_op::LEASE_GRANT,
+                    index,
+                    sub,
+                    granted,
+                    granted,
+                    ErrCode::Ok,
+                );
                 if let Some(s) = self.sessions.get_mut(&f.src) {
                     if let Some(c) = s.contract.as_mut() {
                         c.owner_token = token;
@@ -4191,6 +4275,16 @@ impl Device {
                 if self.owner.as_ref().map(|o| o.peer == f.src).unwrap_or(false) {
                     self.owner = None;
                 }
+                self.audit(
+                    now,
+                    f.src,
+                    audit_op::LEASE_RELEASE,
+                    index,
+                    sub,
+                    0,
+                    0,
+                    ErrCode::Ok,
+                );
                 if let Some(s) = self.sessions.get_mut(&f.src) {
                     s.stage = Stage::Closed;
                     s.owner_token = 0;
@@ -4383,6 +4477,7 @@ impl Device {
         }
         if intent.trim().is_empty() {
             self.counters.writes_rejected += 1;
+            self.audit(now, f.src, audit_op::DENY, index, sub, 0, 0, ErrCode::Perm);
             self.send_error(now, f.src, ErrCode::Perm, "写操作缺少意图结构", out);
             out.push(self.trace("write_reject", f.src, "写被拒：缺少意图 → E_PERM".to_string()));
             return;
@@ -5512,8 +5607,106 @@ impl Device {
         out
     }
 
-    pub fn set_asleep(&mut self, asleep: bool) {
-        self.awake = !asleep;
+    /// 写入一条审计记录；审计失败只计数、不阻断已授权业务（SEC-051）。
+    fn audit(
+        &mut self,
+        now: u64,
+        actor: Did,
+        operation: u8,
+        index: u16,
+        sub: u8,
+        req_perm: u8,
+        granted_perm: u8,
+        result: ErrCode,
+    ) {
+        let entry = AuditEntry {
+            t_ms: now.max(1),
+            wall_ms: now,
+            actor,
+            peer: self.did,
+            via: Vec::new(),
+            operation,
+            index,
+            sub,
+            req_perm,
+            granted_perm,
+            result: result as u8,
+        };
+        if self.audit_write_fail {
+            self.audit_failures += 1;
+            return;
+        }
+        if self.audit_cap == 0 {
+            return;
+        }
+        if self.audit.len() >= self.audit_cap {
+            self.audit.remove(0);
+        }
+        self.audit.push(entry);
+    }
+
+    /// 模拟审计写入失败（SEC-051）：只影响审计落盘，业务照常。
+    pub fn set_audit_fail(&mut self, fail: bool) {
+        self.audit_write_fail = fail;
+    }
+
+    /// 帧级鉴权失败（AUTH 帧 Tag 校验不通过）留审计（SEC-049）。
+    pub fn audit_auth_fail(&mut self, now: u64, actor: Did) {
+        self.counters.binds_fail += 1;
+        self.audit(now, actor, audit_op::AUTH_FAIL, 0, 0, 0, 0, ErrCode::Perm);
+    }
+
+    /// 代理链路跳审计：每一跳都留痕，记录原始来源与中间节点（SEC-050）。
+    pub fn audit_forward(&mut self, now: u64, actor: Did, dst: Did, via: Did) {
+        if self.audit_write_fail {
+            self.audit_failures += 1;
+            return;
+        }
+        if self.audit_cap == 0 {
+            return;
+        }
+        if self.audit.len() >= self.audit_cap {
+            self.audit.remove(0);
+        }
+        self.audit.push(AuditEntry {
+            t_ms: now.max(1),
+            wall_ms: now,
+            actor,
+            peer: dst,
+            via: vec![via],
+            operation: audit_op::FORWARD,
+            index: 0,
+            sub: 0,
+            req_perm: 0,
+            granted_perm: 0,
+            result: ErrCode::Ok as u8,
+        });
+    }
+
+    /// 本机凭证轮换：换发新密钥并留审计（SEC-049）。
+    pub fn rotate_credential(&mut self, now: u64) -> Vec<Action> {
+        self.key = hmac_sha256(&self.key, b"idcell-cred-rotate").to_vec();
+        self.audit(now, self.did, audit_op::CRED_ROTATE, 0, 0, 0, 0, ErrCode::Ok);
+        vec![self.trace("cred_rotate", self.did, "本机凭证已轮换".to_string())]
+    }
+
+    /// 本机凭证撤销：作废旧密钥并关闭既有会话，留审计（SEC-049）。
+    pub fn revoke_credential(&mut self, now: u64) -> Vec<Action> {
+        self.key = hmac_sha256(&self.key, b"idcell-cred-revoke").to_vec();
+        for s in self.sessions.values_mut() {
+            if s.stage == Stage::Active {
+                s.stage = Stage::Closed;
+            }
+        }
+        self.audit(now, self.did, audit_op::CRED_REVOKE, 0, 0, 0, 0, ErrCode::Ok);
+        vec![self.trace(
+            "cred_revoke",
+            self.did,
+            "本机凭证已撤销，旧会话关闭".to_string(),
+        )]
+    }
+
+    pub fn set_asleep(&mut self, asleep: bool) {        self.awake = !asleep;
         self.presence = if asleep { 1 } else { 0 };
     }
 

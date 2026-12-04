@@ -1,0 +1,87 @@
+{
+  "name": "安全审计：五要素齐全、逐跳覆盖、可导出且不泄漏密钥（SEC-049~052）",
+  "covers": ["SEC-049", "SEC-050", "SEC-051", "SEC-052"],
+  "duration_ms": 4000,
+  "seed": 49,
+  "key": "idcell-lab-key",
+  "require_link": true,
+  "max_hops": 6,
+  "link": { "delay_ms": 1, "media": "ethernet", "topology": "p2p", "t_link_min_ms": 1 },
+  "devices": [
+    {
+      "name": "plc-a", "did": "00000000-000000D1",
+      "caps": [{ "index": 7, "sub": 0, "label": "阀门开度", "qty": "ratio", "unit": "%", "dtype": "f64", "perm": 3, "dir": 3, "t_prod_ms": 50, "stale_ms": 2000 }],
+      "values": [{ "index": 7, "sub": 0, "base": 40.0, "amplitude": 5.0, "period_ms": 3000 }]
+    },
+    {
+      "name": "hmi-a", "did": "00000000-000000E1",
+      "reqs": [{ "qty": "ratio", "unit": "%", "kind": 1, "perm": 3, "want_ms": 100, "stale_ms": 2000 }]
+    },
+    {
+      "name": "plc-b", "did": "00000000-000000D2",
+      "caps": [{ "index": 7, "sub": 0, "label": "阀门开度", "qty": "ratio", "unit": "%", "dtype": "f64", "perm": 1, "dir": 3, "t_prod_ms": 50, "stale_ms": 2000 }],
+      "values": [{ "index": 7, "sub": 0, "base": 20.0, "amplitude": 5.0, "period_ms": 3000 }]
+    },
+    {
+      "name": "hmi-b", "did": "00000000-000000E2",
+      "reqs": [{ "qty": "ratio", "unit": "%", "kind": 1, "perm": 1, "want_ms": 100, "stale_ms": 2000 }]
+    },
+    {
+      "name": "plc-x", "did": "00000000-000000D3",
+      "caps": [{ "index": 1, "sub": 0, "label": "认证失败点", "qty": "pressure", "unit": "kPa", "dtype": "f64", "t_prod_ms": 100, "stale_ms": 2000 }],
+      "values": [{ "index": 1, "sub": 0, "base": 100.0, "amplitude": 2.0, "period_ms": 3000 }]
+    },
+    {
+      "name": "hmi-x", "did": "00000000-000000E3",
+      "reqs": [{ "qty": "pressure", "unit": "kPa", "want_ms": 100, "stale_ms": 2000 }]
+    },
+    { "name": "field-app", "did": "00000000-000000F1", "mode": "consumer",
+      "reqs": [{ "qty": "pressure", "unit": "kPa", "want_ms": 100, "stale_ms": 2000 }] },
+    { "name": "gw-01", "did": "00000000-000000F2", "mode": "consumer", "relay": true },
+    {
+      "name": "remote-sensor", "did": "00000000-000000F3", "mode": "provider",
+      "caps": [{ "index": 1, "sub": 0, "label": "远端压力", "qty": "pressure", "unit": "kPa", "dtype": "f64", "t_prod_ms": 100, "stale_ms": 2000 }],
+      "values": [{ "index": 1, "sub": 0, "base": 260.0, "amplitude": 4.0, "period_ms": 3000 }]
+    }
+  ],
+  "links": [
+    { "a": "hmi-a", "b": "plc-a", "media": "ethernet", "topology": "p2p" },
+    { "a": "hmi-b", "b": "plc-b", "media": "ethernet", "topology": "p2p" },
+    { "a": "hmi-x", "b": "plc-x", "media": "ethernet", "topology": "p2p" },
+    { "a": "field-app", "b": "gw-01", "media": "ethernet", "topology": "p2p" },
+    { "a": "gw-01", "b": "remote-sensor", "media": "ethernet", "topology": "p2p" }
+  ],
+  "faults": [
+    { "at_ms": 50, "kind": "cred_rotate", "device": "plc-x" },
+    { "at_ms": 1400, "kind": "config", "device": "hmi-a", "peer": "plc-a", "index": 7, "sub": 0, "value": 3, "intent": "调整点位权限等级" },
+    { "at_ms": 1600, "kind": "config", "device": "hmi-b", "peer": "plc-b", "index": 7, "sub": 0, "value": 3, "intent": "越权修改配置" },
+    { "at_ms": 1900, "kind": "write", "device": "hmi-a", "peer": "plc-a", "index": 7, "sub": 0, "value": 55.0, "intent": "正常写值" },
+    { "at_ms": 2300, "kind": "cred_rotate", "device": "plc-a" },
+    { "at_ms": 2500, "kind": "cred_revoke", "device": "plc-b" },
+    { "at_ms": 2500, "kind": "query", "device": "field-app", "selector": "*", "mode": "all", "hop_limit": 6 },
+    { "at_ms": 2700, "kind": "audit_fail", "device": "plc-a", "fail": 1 },
+    { "at_ms": 2900, "kind": "write", "device": "hmi-a", "peer": "plc-a", "index": 7, "sub": 0, "value": 60.0, "intent": "审计失败后继续写值" },
+    { "at_ms": 2950, "kind": "config", "device": "hmi-a", "peer": "plc-a", "index": 7, "sub": 0, "value": 3, "intent": "审计失败后继续配置" },
+    { "at_ms": 3200, "kind": "partition", "a": "gw-01", "b": "remote-sensor" }
+  ],
+  "asserts": [
+    { "kind": "audit_op", "field": "auth_ok", "op": ">=", "value": 1, "description": "认证成功留审计" },
+    { "kind": "audit_op", "field": "auth_fail", "op": ">=", "value": 1, "description": "认证失败留审计" },
+    { "kind": "audit_op", "field": "authz_change", "op": ">=", "value": 1, "description": "授权变更留审计" },
+    { "kind": "audit_op", "field": "lease_grant", "op": ">=", "value": 1, "description": "租约授予留审计" },
+    { "kind": "audit_op", "field": "config_write", "op": ">=", "value": 1, "description": "配置写入留审计" },
+    { "kind": "audit_op", "field": "deny", "op": ">=", "value": 1, "description": "被拒操作留下 E_PERM 记录" },
+    { "kind": "audit_op", "field": "cred_rotate", "op": ">=", "value": 1, "description": "凭证轮换留审计" },
+    { "kind": "audit_op", "field": "cred_revoke", "op": ">=", "value": 1, "description": "凭证撤销留审计" },
+    { "kind": "audit_incomplete", "op": "==", "value": 0, "description": "所有审计条目五要素齐全" },
+    { "kind": "audit_op", "field": "forward", "op": ">=", "value": 1, "description": "代理转发跳留审计" },
+    { "kind": "audit_device", "device": "gw-01", "op": ">=", "value": 1, "description": "中间节点 B 有审计条目" },
+    { "kind": "audit_device", "device": "remote-sensor", "op": ">=", "value": 1, "description": "终点 C 有审计条目" },
+    { "kind": "audit_actor", "device": "field-app", "op": ">=", "value": 1, "description": "源设备 A 在审计中可追溯" },
+    { "kind": "audit_export", "op": ">", "value": 0, "description": "审计可导出（离线可读）" },
+    { "kind": "audit_secret", "op": "==", "value": 0, "description": "导出不含密钥材料" },
+    { "kind": "audit_failures", "op": ">=", "value": 1, "description": "审计写入失败被计数" },
+    { "kind": "writes_ok", "op": ">=", "value": 1, "description": "审计失败不阻断已授权业务" },
+    { "kind": "config_ok", "op": ">=", "value": 2, "description": "审计失败后配置仍可生效" }
+  ]
+}

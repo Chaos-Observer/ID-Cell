@@ -286,6 +286,13 @@ impl World {
             total += delay;
         }
         for node in &path[1..path.len() - 1] {
+            // SEC-050：代理链路每跳都留审计，记录原始来源与中间节点。
+            let (did, src, dst) = (
+                self.devices[*node].did,
+                frame.src,
+                frame.dst,
+            );
+            self.devices[*node].audit_forward(self.now_ms, src, dst, did);
             self.trace.push(TraceEntry::new(
                 self.now_ms,
                 "relay",
@@ -861,6 +868,15 @@ impl World {
             }
             Err(e) => {
                 self.metrics.crc_errors += 1;
+                // SEC-049：AUTH 帧在帧级鉴权即失败时也要留痕（解码阶段无法进入业务处理）。
+                if e == idcell_core::DecodeError::BadAuth
+                    && bytes.len() >= idcell_core::consts::HDR_LEN
+                    && bytes[5] == ftype::AUTH
+                {
+                    let mut a = [0u8; 8];
+                    a.copy_from_slice(&bytes[12..20]);
+                    self.devices[to].audit_auth_fail(self.now_ms, Did(a));
+                }
                 let from_name = "unknown".to_string();
                 self.trace.push(TraceEntry::new(
                     self.now_ms,
@@ -910,6 +926,9 @@ impl World {
         let Ok(bytes) = nf.encode_with_key(Some(&key_bytes)) else {
             return;
         };
+        // SEC-050：洪泛转发的中间节点同样留审计。
+        let via = self.devices[node].did;
+        self.devices[node].audit_forward(self.now_ms, frame.src, frame.dst, via);
         let names: Vec<String> = targets
             .iter()
             .map(|t| self.devices[*t].name.clone())
