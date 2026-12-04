@@ -262,6 +262,11 @@ impl World {
         self.devices.iter().map(|d| d.counters.discover_retries).sum()
     }
 
+    /// 因被依赖点失效而进入降级态的能力点数（FR-010）。
+    pub fn total_dep_degraded(&self) -> u64 {
+        self.devices.iter().map(|d| d.counters.dep_degraded).sum()
+    }
+
     /// 观测到的最大宣告退避间隔（ms），用于验证退避有界（FR-096）。
     pub fn max_discover_backoff_ms(&self) -> u64 {
         self.devices

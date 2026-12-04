@@ -161,6 +161,8 @@ pub struct CapDef {
     pub frame_ref: String,
     pub invertible: bool,
     pub fail_action: u8,
+    /// 依赖的能力点索引：被依赖点失效时本点必须降级（FR-010）。
+    pub deps: Vec<u16>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -476,6 +478,7 @@ impl CapDef {
         c.label = self.label.clone();
         c.kind = self.kind;
         c.dir = self.dir;
+        c.deps = self.deps.clone();
         c.perm = self.perm;
         c.qty = self.qty;
         c.unit = self.unit.clone();
@@ -907,6 +910,10 @@ fn parse_cap(v: &Json, i: usize) -> Result<CapDef, String> {
         frame_ref: v.str_field("frame").unwrap_or_default(),
         invertible: v.bool_field("invertible").unwrap_or(false),
         fail_action: v.u64_field("fail_action").unwrap_or(0) as u8,
+        deps: v
+            .array_field("deps")
+            .map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as u16)).collect())
+            .unwrap_or_default(),
     })
 }
 

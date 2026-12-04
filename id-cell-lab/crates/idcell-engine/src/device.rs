@@ -349,6 +349,8 @@ pub struct DeviceCounters {
     pub discover_retries: u64,
     /// 观测到的最大宣告退避间隔（ms），用于验证退避有界（FR-096）。
     pub discover_backoff_max_ms: u64,
+    /// 因被依赖点失效而进入降级态的能力点数（FR-010）。
+    pub dep_degraded: u64,
     pub session_timeouts: u64,
     /// 主动声明离线时发出的 OFFLINE 帧数（FR-046）。
     pub offline_sent: u64,
@@ -735,6 +737,8 @@ pub struct Device {
     pub discover_jitter_ms: u64,
     /// 连续未确认的宣告次数，用于截断指数退避（FR-096）。
     pub discover_attempt: u32,
+    /// 当前处于「依赖失效」状态的点位（FR-010），用于只在状态跃迁时计数。
+    pub dep_bad: BTreeSet<(u16, u8)>,
     pub pending_preempt: Option<Did>,
     pub discover_seen: BTreeMap<Did, (u16, u64)>,
     pub mode: RunMode,
@@ -864,6 +868,7 @@ impl Device {
                 .rotate_right(17)
                 % 400,
             discover_attempt: 0,
+            dep_bad: BTreeSet::new(),
             pending_preempt: None,
             discover_seen: BTreeMap::new(),
             mode,
@@ -1719,6 +1724,7 @@ impl Device {
         self.check_retries(now, &mut out);
         self.check_heartbeats(now, &mut out);
         self.check_leases(now, &mut out);
+        self.refresh_dep_state();
         self.check_consumer_stale(now, &mut out);
         self.check_provider_stale(now, &mut out);
         self.check_queries(now, &mut out);
@@ -1755,10 +1761,7 @@ impl Device {
         // 发现：没有存活消费者会话时按 1s 重发
         let consumer_mode = matches!(self.mode, RunMode::Consumer | RunMode::Both);
         if consumer_mode && !self.reqs.is_empty() && self.rx_on {
-            let has_consumer = self.sessions.values().any(|s| {
-                s.role == Role::Consumer && s.stage != Stage::Failed && s.stage != Stage::Closed
-            });
-            if !has_consumer {
+            if self.has_unmet_requirement() {
                 if self.discovery_started {
                     push(self.last_discover_ms + self.discover_interval());
                 } else {
@@ -2132,6 +2135,19 @@ impl Device {
         }
     }
 
+    /// 尚有需求没有对应的活跃消费会话时继续发现：
+    /// 只有一条需求命中就停止宣告，会让「一半需求已满足」的设备永远找不到另一半（FR-096）。
+    fn has_unmet_requirement(&self) -> bool {
+        let active = self
+            .sessions
+            .values()
+            .filter(|s| {
+                s.role == Role::Consumer && s.stage != Stage::Failed && s.stage != Stage::Closed
+            })
+            .count();
+        active < self.reqs.len()
+    }
+
     /// FR-096：截断指数退避 1s→2s→4s→8s，叠加 0–250 ms 抖动，上界 8.25 s。
     fn discover_interval(&self) -> u64 {
         if self.discover_attempt == 0 {
@@ -2155,7 +2171,7 @@ impl Device {
             .sessions
             .values()
             .any(|s| s.role == Role::Consumer && s.stage != Stage::Failed && s.stage != Stage::Closed);
-        if has_consumer {
+        if !self.has_unmet_requirement() {
             self.discover_attempt = 0;
             return;
         }
@@ -2438,6 +2454,54 @@ impl Device {
         }
     }
 
+    /// FR-010：点位自身质量优先；自身 GOOD 但任一被依赖点降级时，本点降为 UNCERTAIN。
+    fn effective_quality(&self, index: u16, sub: u8) -> u8 {
+        let own = self
+            .points
+            .get(&(index, sub))
+            .map(|p| p.quality)
+            .unwrap_or(quality::GOOD);
+        if own != quality::GOOD {
+            return own;
+        }
+        if let Some(cap) = self.cap(index, sub) {
+            if cap.deps.iter().any(|d| {
+                self.points
+                    .get(&(*d, 0))
+                    .map(|p| p.quality != quality::GOOD)
+                    .unwrap_or(false)
+            }) {
+                return quality::UNCERTAIN;
+            }
+        }
+        own
+    }
+
+    /// 统计「依赖失效」状态跃迁，供场景断言（FR-010）。
+    fn refresh_dep_state(&mut self) {
+        let keys: Vec<(u16, u8)> = self
+            .caps
+            .iter()
+            .filter(|c| !c.deps.is_empty())
+            .map(|c| (c.index, c.sub))
+            .collect();
+        for k in keys {
+            let own_good = self
+                .points
+                .get(&k)
+                .map(|p| p.quality == quality::GOOD)
+                .unwrap_or(false);
+            let degraded = own_good && self.effective_quality(k.0, k.1) != quality::GOOD;
+            if degraded {
+                if self.dep_bad.insert(k) {
+                    self.counters.dep_degraded += 1;
+                }
+            } else {
+                self.dep_bad.remove(&k);
+            }
+        }
+    }
+
     /// FR-042：提供方在来源降级（质量位非 GOOD）时主动发一次 STALE，
     /// 恢复 GOOD 后复位，下一次降级再发。消费方据此立即降低该点信任权重。
     fn check_provider_stale(&mut self, now: u64, out: &mut Vec<Action>) {
@@ -2452,11 +2516,7 @@ impl Device {
             let Some(c) = s.contract.clone() else {
                 continue;
             };
-            let q = self
-                .points
-                .get(&(c.index, c.sub))
-                .map(|p| p.quality)
-                .unwrap_or(quality::GOOD);
+            let q = self.effective_quality(c.index, c.sub);
             let degraded = q != quality::GOOD;
             if degraded && !s.stale_announced {
                 let txn = self.next_txn();
@@ -2576,7 +2636,10 @@ impl Device {
             let mut w = TlvWriter::new();
             let raw = encode_value(contract.dtype, contract.scale_exp, point.value);
             let _ = w.raw_put(contract.index, contract.sub, tlv_type::VALUE, &raw);
-            w.field_u8(tlv_type::QUALITY, point.quality);
+            w.field_u8(
+                tlv_type::QUALITY,
+                self.effective_quality(contract.index, contract.sub),
+            );
             w.field_u8(tlv_type::PROV, cap.provenance);
             w.field_u64(tlv_type::SCHEMA_ID, contract.session_id);
             out.push(self.frame(now, ftype::EVENT, peer, txn, w.finish()));
@@ -2610,6 +2673,7 @@ impl Device {
             ));
             return out;
         }
+
         if !self.awake || !self.rx_on {
             self.counters.asleep_drops += 1;
             out.push(self.trace(
@@ -4542,7 +4606,10 @@ impl Device {
             let _ = w.raw_put(cap.index, cap.sub, tlv_type::VALUE, &raw);
             w.field_u8(tlv_type::DTYPE, cap.dtype);
             w.field_u8(tlv_type::SCALE, cap.scale_exp);
-            w.field_u8(tlv_type::QUALITY, point.quality);
+            w.field_u8(
+                tlv_type::QUALITY,
+                self.effective_quality(cap.index, cap.sub),
+            );
             w.field_u8(tlv_type::PROV, cap.provenance);
             w.field_str(tlv_type::LABEL, &cap.label);
             w.field_u32(tlv_type::REPLY_COUNT, total);
