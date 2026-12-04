@@ -1,0 +1,50 @@
+{
+  "name": "断链期历史补发：显式 history 标志 + 原始来源，未标记补发被拒（FR-071）",
+  "covers": ["FR-071"],
+  "duration_ms": 12000,
+  "seed": 71,
+  "key": "idcell-lab-key",
+  "link": { "delay_ms": 1, "media": "ethernet", "topology": "p2p", "t_link_min_ms": 1 },
+  "devices": [
+    {
+      "name": "plc-hist",
+      "did": "00000000-000000A1",
+      "caps": [
+        {
+          "index": 1,
+          "sub": 0,
+          "label": "油压",
+          "qty": "pressure",
+          "unit": "kPa",
+          "dtype": "f64",
+          "t_prod_ms": 100,
+          "stale_ms": 800
+        }
+      ],
+      "values": [
+        { "index": 1, "sub": 0, "base": 300.0, "amplitude": 20.0, "period_ms": 1500, "noise": 1.0 }
+      ]
+    },
+    {
+      "name": "hmi-hist",
+      "did": "00000000-000000A2",
+      "hist_cap": 64,
+      "reqs": [
+        { "qty": "pressure", "unit": "kPa", "want_ms": 100, "stale_ms": 800 }
+      ]
+    }
+  ],
+  "faults": [
+    { "at_ms": 1500, "kind": "partition", "a": "plc-hist", "b": "hmi-hist" },
+    { "at_ms": 4000, "kind": "heal", "a": "plc-hist", "b": "hmi-hist" },
+    { "at_ms": 10000, "kind": "history_unmarked", "device": "plc-hist", "peer": "hmi-hist" }
+  ],
+  "asserts": [
+    { "kind": "binds_ok", "op": ">=", "value": 2, "description": "首次绑定 + 重连后再次完成绑定" },
+    { "kind": "history_replayed", "op": ">=", "value": 1, "description": "提供方重连后补发了断链期历史事件" },
+    { "kind": "history_rx", "op": ">=", "value": 1, "description": "消费方接受了带 history 标志的历史事件" },
+    { "kind": "history_count", "device": "hmi-hist", "index": 1, "sub": 0, "op": ">=", "value": 1, "description": "历史事件只进入历史消费路径" },
+    { "kind": "history_rejects", "op": ">=", "value": 1, "description": "未标 history 的补发被拒绝" },
+    { "kind": "value", "device": "hmi-hist", "index": 1, "sub": 0, "op": ">", "value": 0, "tolerance": 100000, "description": "重连后实时值恢复" }
+  ]
+}

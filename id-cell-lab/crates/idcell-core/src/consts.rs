@@ -21,6 +21,8 @@ pub const FLAG_FRAGMENT: u8 = 0x04;
 pub const FLAG_NEEDACK: u8 = 0x08;
 pub const FLAG_PREEMPT: u8 = 0x10;
 pub const FLAG_AUTH: u8 = 0x20;
+/// 历史补发标志：携带时表示该 EVENT 属于断链期历史，不进入实时控制路径（FR-071）。
+pub const FLAG_HISTORY: u8 = 0x40;
 
 // 帧类型
 pub mod ftype {
@@ -174,6 +176,14 @@ pub mod tlv_type {
     pub const DESC_FRAG_TOTAL: u8 = 0x64;
     /// 实验室扩展：链路级确认标记（1=链路 ACK，非业务 ACK）。
     pub const LINK_ACK: u8 = 0x65;
+    /// 历史补发：原事件 source_id（DID 8B）（FR-071）。
+    pub const HISTORY_SRC: u8 = 0x66;
+    /// 历史补发：原事件 seq（u16）。
+    pub const HISTORY_SEQ: u8 = 0x67;
+    /// 历史补发：原会话 session_id（u64）。
+    pub const HISTORY_SESSION: u8 = 0x68;
+    /// 历史补发：原授权纪元 grant_epoch（u64）。
+    pub const HISTORY_EPOCH: u8 = 0x69;
     /// 组播组号（u16/u32 大端）。
     pub const GROUP_ID: u8 = 0x7A;
     /// 组声明响应模式：0=不要求响应，1=要求响应（可靠组播）。

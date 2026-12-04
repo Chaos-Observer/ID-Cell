@@ -888,6 +888,19 @@ impl World {
         true
     }
 
+    /// 负例注入：让 provider 向 consumer 补发一条未标 history 的历史事件（FR-071）。
+    pub fn inject_unmarked_history(&mut self, provider: &str, consumer: &str) -> bool {
+        let (Some(pi), Some(ci)) = (self.resolve(provider), self.resolve(consumer)) else {
+            return false;
+        };
+        let peer = self.devices[ci].did;
+        let now = self.now_ms;
+        let actions = self.devices[pi].emit_unmarked_history(now, peer);
+        self.apply_actions(pi, actions);
+        self.schedule_wake(pi);
+        true
+    }
+
     /// 某设备最近一次查询聚合到的应答条数（断言/接口用）。
     pub fn query_reply_count(&self, device: &str) -> u64 {
         self.device(device)

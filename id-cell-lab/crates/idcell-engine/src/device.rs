@@ -2,8 +2,8 @@
 
 use idcell_core::consts::{
     bind_phase, dtype, err_field, ftype, group_phase, query_mode, quality, response_mode, tlv_type,
-    CONFIG_MIN_PERM, DISCOVER_PROBE, FLAG_COMPRESS, FLAG_ENCRYPT, FLAG_NEEDACK, HDR_LEN,
-    MAX_PAYLOAD, ROLE_CAPABILITY, ROLE_REQUIREMENT, TLV_HDR_LEN, TRAILER_LEN,
+    CONFIG_MIN_PERM, DISCOVER_PROBE, FLAG_COMPRESS, FLAG_ENCRYPT, FLAG_HISTORY, FLAG_NEEDACK,
+    HDR_LEN, MAX_PAYLOAD, ROLE_CAPABILITY, ROLE_REQUIREMENT, TLV_HDR_LEN, TRAILER_LEN,
 };
 use idcell_core::desc::{constraint_misses, matches_public, ConstraintMiss};
 use idcell_core::{
@@ -348,6 +348,12 @@ pub struct Session {
     pub clock_epoch: u16,
     /// 偏移不确定度上界（ns）（NFR-062）。
     pub clock_unc_ns: u64,
+    /// 提供方视角：重连后是否已补发断链期历史事件（FR-071）。
+    pub history_replayed: bool,
+    /// 历史补发要携带的原会话号（重连前的 session_id，FR-071）。
+    pub history_origin_session: u64,
+    /// 历史补发要携带的原授权纪元（重连前的 grant_epoch，FR-071）。
+    pub history_origin_epoch: u64,
 }
 
 impl Session {
@@ -380,6 +386,9 @@ impl Session {
             clock_offset_ns: 0,
             clock_epoch: 0,
             clock_unc_ns: 0,
+            history_replayed: false,
+            history_origin_session: 0,
+            history_origin_epoch: 0,
         }
     }
 }
@@ -500,6 +509,12 @@ pub struct DeviceCounters {
     pub fail_safe_actions: u64,
     /// 因保持/触发语义（稳定保持、按需、未变化）抑制的发布次数。
     pub hold_suppressed: u64,
+    /// 已补发的断链期历史事件数（提供方，FR-071）。
+    pub history_replayed: u64,
+    /// 已接受的历史补发事件数（消费方，只进历史路径，FR-071）。
+    pub history_rx: u64,
+    /// 未标 history 标志却携带历史元数据而被拒绝的事件数（FR-071）。
+    pub history_rejects: u64,
 }
 
 /// 单条查询应答（发起方聚合用）。
@@ -2637,6 +2652,113 @@ impl Device {
         }
     }
 
+    /// 重连后一次最多补发多少条历史事件（FR-071）。
+    pub const HISTORY_REPLAY_MAX: usize = 8;
+
+    /// 把一条历史采样编码成带原始来源的 EVENT（FR-071）。
+    /// `marked=false` 用于负例注入：携带历史元数据但缺少 history 标志，消费方必须拒绝。
+    fn push_history_event(
+        &mut self,
+        now: u64,
+        peer: Did,
+        contract: &Contract,
+        point: &HistPoint,
+        seq: u16,
+        origin: (u64, u64),
+        marked: bool,
+        out: &mut Vec<Action>,
+    ) {
+        let txn = self.next_txn();
+        let mut w = TlvWriter::new();
+        let raw = encode_value(contract.dtype, contract.scale_exp, point.value);
+        let _ = w.raw_put(contract.index, contract.sub, tlv_type::VALUE, &raw);
+        w.field_u8(tlv_type::QUALITY, point.quality);
+        if let Some(cap) = self.cap(contract.index, contract.sub) {
+            w.field_u8(tlv_type::PROV, cap.provenance);
+        }
+        w.field_u64(tlv_type::SCHEMA_ID, contract.session_id);
+        let _ = w.raw_put(0, 0, tlv_type::HISTORY_SRC, &self.did.0);
+        w.put_u16(0, 0, tlv_type::HISTORY_SEQ, seq);
+        w.field_u64(tlv_type::HISTORY_SESSION, origin.0);
+        w.field_u64(tlv_type::HISTORY_EPOCH, origin.1);
+        let flags = if marked { FLAG_HISTORY } else { 0 };
+        out.push(self.frame_flags(now, ftype::EVENT, peer, txn, w.finish(), flags));
+    }
+
+    /// 重连后补发断链期历史：显式 FLAG_HISTORY + 原 source/seq/会话/授权纪元（FR-071）。
+    fn flush_history(&mut self, now: u64, peer: Did, out: &mut Vec<Action>) {
+        let Some(sess) = self.sessions.get(&peer).cloned() else {
+            return;
+        };
+        if !sess.resumed || sess.history_replayed {
+            return;
+        }
+        let Some(contract) = sess.contract.clone() else {
+            return;
+        };
+        let origin = (sess.history_origin_session, sess.history_origin_epoch);
+        let points: Vec<HistPoint> = self
+            .hist
+            .get(&(contract.index, contract.sub))
+            .map(|dq| dq.iter().rev().take(Self::HISTORY_REPLAY_MAX).rev().cloned().collect())
+            .unwrap_or_default();
+        let base = self.seq;
+        for (i, p) in points.iter().enumerate() {
+            self.push_history_event(
+                now,
+                peer,
+                &contract,
+                p,
+                base.wrapping_add(i as u16),
+                origin,
+                true,
+                out,
+            );
+        }
+        self.counters.history_replayed += points.len() as u64;
+        if let Some(s) = self.sessions.get_mut(&peer) {
+            s.history_replayed = true;
+        }
+        if !points.is_empty() {
+            out.push(self.trace(
+                "history_replay",
+                peer,
+                format!(
+                    "重连补发断链期历史 {} 条（FLAG_HISTORY，原会话 0x{:016X}）",
+                    points.len(),
+                    origin.0
+                ),
+            ));
+        }
+    }
+
+    /// 负例注入：把最近一条历史采样以“未标 history”的形式补发，消费方必须拒绝（FR-071）。
+    pub fn emit_unmarked_history(&mut self, now: u64, peer: Did) -> Vec<Action> {
+        let mut out = Vec::new();
+        let Some(sess) = self.sessions.get(&peer).cloned() else {
+            return out;
+        };
+        let Some(contract) = sess.contract.clone() else {
+            return out;
+        };
+        let Some(p) = self
+            .hist
+            .get(&(contract.index, contract.sub))
+            .and_then(|dq| dq.back().cloned())
+        else {
+            return out;
+        };
+        let seq = self.seq;
+        let origin = (sess.history_origin_session, sess.history_origin_epoch);
+        self.push_history_event(now, peer, &contract, &p, seq, origin, false, &mut out);
+        out.push(self.trace(
+            "history_unmarked",
+            peer,
+            "注入未标 history 的历史补发（应被拒绝）".to_string(),
+        ));
+        out
+    }
+
     fn publish_due(&mut self, now: u64, out: &mut Vec<Action>) {
         if !self.publishing || !self.awake || !self.powered {
             return;
@@ -3983,6 +4105,18 @@ impl Device {
                     s.owner_token = token;
                     s.bind_phase = bind_phase::PREPARED;
                     s.stage = Stage::BindingPrepared;
+                    if resumed {
+                        // OLD_* 只在 PREPARE 携带；在此记下重连前会话/纪元，供历史补发携带原始来源（FR-071）。
+                        let old = self
+                            .bindings
+                            .get(&(f.src, index, sub))
+                            .map(|b| (b.session_id, b.grant_epoch))
+                            .unwrap_or((0, 0));
+                        s.resumed = true;
+                        s.history_replayed = false;
+                        s.history_origin_session = old.0;
+                        s.history_origin_epoch = old.1;
+                    }
                 }
                 self.send_bind_result(
                     now, f.src, f.txn, bind_phase::PREPARED, bind_id, session_id, token,
@@ -4447,6 +4581,8 @@ impl Device {
             s.last_pub_ms = 0;
             s.last_pub_ts = 0;
         }
+        // FR-071：重连后的历史补发在订阅恢复后立即进行，先于实时发布。
+        self.flush_history(now, f.src, out);
         let t_pub = self
             .sessions
             .get(&f.src)
@@ -4478,6 +4614,62 @@ impl Device {
         let Some(value) = decode_value(contract.dtype, contract.scale_exp, &value_tlv.value) else {
             return;
         };
+        // FR-071：历史补发必须显式带 history 标志 + 原 source/seq/会话/授权纪元；
+        // 未标 history 却携带历史元数据的“伪装补发”一律拒绝。
+        let is_history = f.flags & FLAG_HISTORY != 0;
+        let has_meta = tlvs.iter().any(|t| {
+            matches!(
+                t.typ,
+                tlv_type::HISTORY_SRC
+                    | tlv_type::HISTORY_SEQ
+                    | tlv_type::HISTORY_SESSION
+                    | tlv_type::HISTORY_EPOCH
+            )
+        });
+        if has_meta && !is_history {
+            self.counters.history_rejects += 1;
+            out.push(self.trace(
+                "history_reject",
+                f.src,
+                "补发事件缺少 history 标志 → 拒绝".to_string(),
+            ));
+            return;
+        }
+        if is_history {
+            let src_ok = tlvs
+                .iter()
+                .any(|t| t.typ == tlv_type::HISTORY_SRC && t.value.as_slice() == f.src.0.as_slice());
+            let seq_ok = tlvs.iter().any(|t| t.typ == tlv_type::HISTORY_SEQ);
+            let sess_ok = tlvs.iter().any(|t| t.typ == tlv_type::HISTORY_SESSION);
+            let epoch_ok = tlvs.iter().any(|t| t.typ == tlv_type::HISTORY_EPOCH);
+            if !(src_ok && seq_ok && sess_ok && epoch_ok) {
+                self.counters.history_rejects += 1;
+                out.push(self.trace(
+                    "history_reject",
+                    f.src,
+                    "历史补发缺少原 source/seq/会话/纪元 → 拒绝".to_string(),
+                ));
+                return;
+            }
+            // 历史事件只进入历史消费路径：不更新实时值、不触发控制逻辑（FR-071）。
+            if self.hist_cap > 0 {
+                let cap = self.hist_cap as usize;
+                let dq = self.hist.entry((index, sub)).or_default();
+                if dq.len() >= cap {
+                    dq.pop_front();
+                }
+                dq.push_back(HistPoint {
+                    t_ms: now,
+                    value,
+                    quality: q,
+                });
+            }
+            self.counters.history_rx += 1;
+            if let Some(s) = self.sessions.get_mut(&f.src) {
+                s.last_rx_ms = now;
+            }
+            return;
+        }
         self.recv.insert(
             (index, sub),
             ReceivedValue {

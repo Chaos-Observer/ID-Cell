@@ -267,6 +267,21 @@ impl World {
         self.devices.iter().map(|d| d.counters.dep_degraded).sum()
     }
 
+    /// 已补发的断链期历史事件数（FR-071）。
+    pub fn total_history_replayed(&self) -> u64 {
+        self.devices.iter().map(|d| d.counters.history_replayed).sum()
+    }
+
+    /// 已接受、仅进入历史路径的历史补发事件数（FR-071）。
+    pub fn total_history_rx(&self) -> u64 {
+        self.devices.iter().map(|d| d.counters.history_rx).sum()
+    }
+
+    /// 未标 history 标志而被拒绝的补发事件数（FR-071）。
+    pub fn total_history_rejects(&self) -> u64 {
+        self.devices.iter().map(|d| d.counters.history_rejects).sum()
+    }
+
     /// 观测到的最大宣告退避间隔（ms），用于验证退避有界（FR-096）。
     pub fn max_discover_backoff_ms(&self) -> u64 {
         self.devices
