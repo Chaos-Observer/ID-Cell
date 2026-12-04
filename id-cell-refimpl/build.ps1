@@ -97,6 +97,7 @@ $progs = @(
     @{ src = "tests/idcell_contract_vectors.c"; name = "idcell-contract-vectors" },
     @{ src = "tests/idcell_discovery_vectors.c"; name = "idcell-discovery-vectors" },
     @{ src = "tests/idcell_security_vectors.c"; name = "idcell-security-vectors" },
+    @{ src = "tests/golden_vectors.c";    name = "golden-vectors" },
     @{ src = "tools/idcell_cli.c";       name = "idcell-cli" }
 )
 

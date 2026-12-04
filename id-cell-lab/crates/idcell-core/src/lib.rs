@@ -12,6 +12,7 @@ pub mod crypto;
 pub mod desc;
 pub mod errors;
 pub mod frame;
+pub mod golden;
 pub mod tlv;
 pub mod units;
 pub mod value;
