@@ -366,6 +366,8 @@ pub struct DeviceDef {
     /// 启动自检时长（ms）。
     pub boot_ms: u32,
     pub link_min_ms: u32,
+    /// 链路画像声明的单帧字节上限；0 表示未声明（FR-090）。
+    pub link_mtu: u16,
     pub mode: RunMode,
     pub preempt: bool,
     /// 允许作为网关中继其它设备的帧。
@@ -401,6 +403,7 @@ impl DeviceDef {
         spec.boot_ms = self.boot_ms;
         spec.hist_cap = self.hist_cap;
         spec.link_min_ms = self.link_min_ms;
+        spec.link_mtu = self.link_mtu;
         spec.preempt = self.preempt;
         spec.relay = self.relay;
         spec.prof = self.prof;
@@ -573,6 +576,10 @@ pub struct AssertDef {
     pub value: f64,
     pub tolerance: f64,
     pub frame_type: String,
+    /// contract 断言的字段名：t_pub / stale / dtype / frame_points / mtu（FR-090）。
+    pub field: String,
+    /// 字符串断言（如 contract_unit）的期望值。
+    pub expected: String,
     pub description: String,
 }
 
@@ -829,6 +836,7 @@ fn parse_device(v: &Json, index: usize) -> Result<DeviceDef, String> {
         start_ms: v.u64_field("start_ms").unwrap_or(0),
         boot_ms: v.u64_field("boot_ms").unwrap_or(0) as u32,
         link_min_ms: v.u64_field("link_min_ms").unwrap_or(1) as u32,
+        link_mtu: v.u64_field("link_mtu").unwrap_or(0) as u16,
         mode,
         preempt: v.bool_field("preempt").unwrap_or(false),
         relay: v.bool_field("relay").unwrap_or(false),
@@ -1041,6 +1049,8 @@ fn parse_assert(v: &Json) -> Result<AssertDef, String> {
         value: v.f64_field("value").unwrap_or(0.0),
         tolerance: v.f64_field("tolerance").unwrap_or(0.5),
         frame_type: v.str_field("frame").unwrap_or_default(),
+        field: v.str_field("field").unwrap_or_default(),
+        expected: v.str_field("expected").unwrap_or_default(),
         description: v.str_field("description").unwrap_or_default(),
     })
 }

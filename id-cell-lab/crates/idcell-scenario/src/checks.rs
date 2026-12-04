@@ -15,6 +15,8 @@
 //!   point        —— device 本地维护的点值（index/sub），带容差
 //!   value_prov   —— device 收到的点值来源标记（index/sub）
 //!   frame        —— 帧类型计数，frame 字段为类型名（如 EVENT）
+//!   contract     —— 会话契约字段（field: t_pub/stale/dtype/frame_points/mtu，FR-090）
+//!   contract_unit —— 会话契约协商出的单位（expected 字段）
 
 use crate::model::AssertDef;
 use idcell_engine::{json_escape, Stage, World};
@@ -305,6 +307,39 @@ pub fn evaluate_one(world: &World, def: &AssertDef) -> AssertResult {
             let count = world.frame_type_count(name) as f64;
             result.passed = compare(&def.op, count, def.value, def.tolerance);
             result.detail = format!("帧 {name} 计数 {count} {} {}", def.op, def.value);
+        }
+        "contract" => {
+            let Some(c) = world.contract_of(&def.device, &def.peer) else {
+                result.detail = format!("{}/{} 无契约", def.device, def.peer);
+                return result;
+            };
+            let (actual, label) = match def.field.as_str() {
+                "t_pub" => (c.t_pub_ms as f64, "T_pub"),
+                "stale" => (c.stale_ms as f64, "T_stale"),
+                "dtype" => (c.dtype as f64, "dtype"),
+                "frame_points" => (c.frame_points as f64, "单帧点数"),
+                "mtu" => (c.mtu_bytes as f64, "链路 MTU"),
+                other => {
+                    result.detail = format!("未知契约字段 {other}");
+                    return result;
+                }
+            };
+            result.passed = compare(&def.op, actual, def.value, def.tolerance);
+            result.detail = format!(
+                "{}/{} 契约 {label}={actual} {} {}",
+                def.device, def.peer, def.op, def.value
+            );
+        }
+        "contract_unit" => {
+            let Some(c) = world.contract_of(&def.device, &def.peer) else {
+                result.detail = format!("{}/{} 无契约", def.device, def.peer);
+                return result;
+            };
+            result.passed = c.unit == def.expected;
+            result.detail = format!(
+                "{}/{} 契约单位 {}，期望 {}",
+                def.device, def.peer, c.unit, def.expected
+            );
         }
         "budget_ram_kb" | "budget_flash_kb" => {
             let actual = if kind == "budget_ram_kb" {

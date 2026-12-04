@@ -841,6 +841,13 @@ impl World {
         d.sessions.get(&p.did).map(|s| s.resumed).unwrap_or(false)
     }
 
+    /// 某设备对 peer 的契约（协商结果），供 contract 断言读取（FR-090）。
+    pub fn contract_of(&self, device: &str, peer: &str) -> Option<&crate::device::Contract> {
+        let d = self.device(device)?;
+        let p = self.device(peer)?;
+        d.sessions.get(&p.did).and_then(|s| s.contract.as_ref())
+    }
+
     /// 最近一次读数补偿偏移的绝对值（ns）。
     pub fn clock_offset_abs_ns(&self) -> u64 {
         self.devices

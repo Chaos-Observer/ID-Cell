@@ -1,9 +1,9 @@
 //! 虚拟设备：能力/需求、六段管道状态机、运行期租约/心跳/发布/抢占。
 
 use idcell_core::consts::{
-    bind_phase, err_field, ftype, group_phase, query_mode, quality, response_mode, tlv_type,
-    CONFIG_MIN_PERM, DISCOVER_PROBE, FLAG_COMPRESS, FLAG_ENCRYPT, FLAG_NEEDACK, ROLE_CAPABILITY,
-    ROLE_REQUIREMENT,
+    bind_phase, dtype, err_field, ftype, group_phase, query_mode, quality, response_mode, tlv_type,
+    CONFIG_MIN_PERM, DISCOVER_PROBE, FLAG_COMPRESS, FLAG_ENCRYPT, FLAG_NEEDACK, HDR_LEN,
+    MAX_PAYLOAD, ROLE_CAPABILITY, ROLE_REQUIREMENT, TLV_HDR_LEN, TRAILER_LEN,
 };
 use idcell_core::desc::{constraint_misses, matches_public, ConstraintMiss};
 use idcell_core::{
@@ -189,6 +189,10 @@ pub struct Contract {
     pub dtype: u8,
     pub scale_exp: u8,
     pub stale_ms: u32,
+    /// 协商出的单帧可承载点数（FR-090：单帧可用载荷 ÷ 单点编码长度）。
+    pub frame_points: u32,
+    /// 参与判定的链路 MTU；0 表示未声明（不限制）。
+    pub mtu_bytes: u16,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -242,6 +246,59 @@ fn descriptor_digest(caps: &[Capability]) -> (u32, u32) {
         buf.extend_from_slice(&enc);
     }
     (1, crc16(&buf) as u32)
+}
+
+/// 值的原始编码字节数（FR-090 单点编码长度中的值部分）。
+fn value_width(dtype: u8) -> usize {
+    match dtype {
+        dtype::I8 | dtype::U8 | dtype::BOOL => 1,
+        dtype::I16 | dtype::U16 => 2,
+        dtype::I32 | dtype::U32 | dtype::F32 => 4,
+        _ => 8,
+    }
+}
+
+/// 发布一帧时单点除值编码外的固定开销：QUALITY + PROV + SCHEMA_ID。
+const PUBLISH_POINT_EXTRA: usize =
+    (TLV_HDR_LEN + 1) + (TLV_HDR_LEN + 1) + (TLV_HDR_LEN + 8);
+
+/// 单点在线路上的编码长度：VALUE TLV 头 + 值 + 附带字段。
+fn point_code_len(dtype: u8) -> usize {
+    TLV_HDR_LEN + value_width(dtype) + PUBLISH_POINT_EXTRA
+}
+
+/// 单帧可用载荷 ÷ 单点编码长度；0 表示一帧放不下一个点（FR-090）。
+fn frame_point_capacity(mtu: u16, dtype: u8) -> u32 {
+    let budget = if mtu > 0 {
+        (mtu as usize).saturating_sub(HDR_LEN + TRAILER_LEN)
+    } else {
+        MAX_PAYLOAD
+    };
+    (budget / point_code_len(dtype)) as u32
+}
+
+/// 在 MTU 限制下选择可承载的单点类型：只缩小 dtype，绝不改变单位或量种（FR-090）。
+fn fit_dtype_to_mtu(dtype: u8, mtu: u16) -> Option<(u8, u32)> {
+    let mut cur = dtype;
+    loop {
+        let cap = frame_point_capacity(mtu, cur);
+        if cap >= 1 {
+            return Some((cur, cap));
+        }
+        if mtu == 0 {
+            return Some((cur, 0));
+        }
+        cur = match cur {
+            dtype::F64 => dtype::F32,
+            dtype::I64 => dtype::I32,
+            dtype::I32 => dtype::I16,
+            dtype::I16 => dtype::I8,
+            dtype::U64 => dtype::U32,
+            dtype::U32 => dtype::U16,
+            dtype::U16 => dtype::U8,
+            _ => return None,
+        };
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -630,6 +687,8 @@ pub struct DeviceSpec {
     pub boot_ms: u32,
     pub sims: BTreeMap<(u16, u8), PointSim>,
     pub link_min_ms: u32,
+    /// 链路画像声明的单帧字节上限；0 表示未声明（FR-090）。
+    pub link_mtu: u16,
     pub preempt: bool,
     /// 允许作为网关转发其它设备的帧（多跳中继）。
     pub relay: bool,
@@ -666,6 +725,7 @@ impl DeviceSpec {
             boot_ms: 0,
             sims: BTreeMap::new(),
             link_min_ms: 1,
+            link_mtu: 0,
             preempt: false,
             relay: false,
             prof: 0,
@@ -715,6 +775,8 @@ pub struct Device {
     pub caps: Vec<Capability>,
     pub reqs: Vec<Requirement>,
     pub link_min_ms: u32,
+    /// 链路画像声明的单帧字节上限；0 表示未声明（FR-090）。
+    pub link_mtu: u16,
     pub start_ms: u64,
     pub awake: bool,
     pub rx_on: bool,
@@ -844,6 +906,7 @@ impl Device {
             caps: spec.caps,
             reqs: spec.reqs,
             link_min_ms: spec.link_min_ms,
+            link_mtu: spec.link_mtu,
             start_ms: spec.start_ms,
             awake: true,
             rx_on: true,
@@ -3501,6 +3564,27 @@ impl Device {
             out.push(self.trace("negotiate_reject", f.src, reason));
             return;
         }
+        // FR-090：链路 MTU 参与协商判定——单帧可用载荷 ÷ 单点编码长度 ≥ 发布点数；
+        // 放不下时只缩小单帧点数或类型，绝不改变单位/量种。
+        let Some((neg_dtype, frame_points)) = fit_dtype_to_mtu(cap.dtype, self.link_mtu) else {
+            let reason = format!(
+                "链路 MTU {} B 无法容纳单点编码（最小类型也不行）→ E_NEGOTIATE",
+                self.link_mtu
+            );
+            self.counters.binds_fail += 1;
+            if let Some(s) = self.sessions.get_mut(&f.src) {
+                s.stage = Stage::Failed;
+                s.error = Some(ErrCode::Negotiate);
+            }
+            let mut w = TlvWriter::new();
+            w.put_u8(index, sub, tlv_type::RESULT, ErrCode::Negotiate as u8);
+            w.field_u8(err_field::CODE, ErrCode::Negotiate as u8);
+            w.field_str(err_field::REASON, &reason);
+            w.field_u8(err_field::RETRY, 0);
+            out.push(self.frame(now, ftype::NEGOTIATE, f.src, f.txn, w.finish()));
+            out.push(self.trace("negotiate_reject", f.src, reason));
+            return;
+        };
         // 同一 peer/点在同一描述版本内复用 binding_id；重连只换 session_id（FR-028）。
         let binding_id = self.binding_for(f.src, index, sub);
         let session_id = ((now as u64) << 20) ^ ((self.id as u64) << 8) ^ 0x51ED_0001;
@@ -3519,9 +3603,11 @@ impl Device {
             sub,
             perm: cap.perm,
             unit: cap.unit.clone(),
-            dtype: cap.dtype,
+            dtype: neg_dtype,
             scale_exp: cap.scale_exp,
             stale_ms: stale,
+            frame_points,
+            mtu_bytes: self.link_mtu,
         };
         if let Some(s) = self.sessions.get_mut(&f.src) {
             s.stage = Stage::Negotiating;
@@ -3545,13 +3631,16 @@ impl Device {
         w.field_u32(tlv_type::DESC_CRC, self.desc_crc);
         w.field_u8(tlv_type::PERM, cap.perm);
         w.field_str(tlv_type::UNIT, &cap.unit);
-        w.field_u8(tlv_type::DTYPE, cap.dtype);
+        w.field_u8(tlv_type::DTYPE, neg_dtype);
         w.field_u8(tlv_type::SCALE, cap.scale_exp);
         out.push(self.frame(now, ftype::NEGOTIATE, f.src, f.txn, w.finish()));
         out.push(self.trace(
             "negotiated",
             f.src,
-            format!("T_pub = max(T_prod {}, T_want {}, T_link_min {}) = {} ms", cap.t_prod_ms, want, self.link_min_ms, t_pub),
+            format!(
+                "T_pub = max(T_prod {}, T_want {}, T_link_min {}) = {} ms；链路 MTU {} B，单帧 {} 点，dtype {}",
+                cap.t_prod_ms, want, self.link_min_ms, t_pub, self.link_mtu, frame_points, dtype::name(neg_dtype)
+            ),
         ));
     }
 

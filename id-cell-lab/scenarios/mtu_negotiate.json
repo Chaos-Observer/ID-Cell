@@ -1,0 +1,140 @@
+{
+  "name": "链路 MTU 参与协商：单帧点数/类型收缩而单位不变（FR-090）",
+  "covers": ["FR-090"],
+  "duration_ms": 6000,
+  "seed": 90,
+  "key": "idcell-lab-key",
+  "require_link": true,
+  "link": {
+    "delay_ms": 1,
+    "media": "ethernet",
+    "topology": "p2p",
+    "t_link_min_ms": 150
+  },
+  "devices": [
+    {
+      "name": "wide-sensor",
+      "did": "00000000-00000091",
+      "link_min_ms": 150,
+      "link_mtu": 130,
+      "caps": [
+        {
+          "index": 1,
+          "sub": 0,
+          "label": "广带链路湿度",
+          "qty": "ratio",
+          "unit": "%",
+          "dtype": "f64",
+          "t_prod_ms": 100,
+          "stale_ms": 5000
+        }
+      ],
+      "values": [
+        { "index": 1, "sub": 0, "base": 40.0, "amplitude": 5.0, "period_ms": 2000, "noise": 0.2 }
+      ]
+    },
+    {
+      "name": "wide-app",
+      "did": "00000000-00000092",
+      "link_min_ms": 150,
+      "link_mtu": 130,
+      "reqs": [
+        { "qty": "ratio", "unit": "%", "want_ms": 50, "stale_ms": 5000 }
+      ]
+    },
+    {
+      "name": "narrow-sensor",
+      "did": "00000000-00000093",
+      "link_min_ms": 150,
+      "link_mtu": 80,
+      "caps": [
+        {
+          "index": 1,
+          "sub": 0,
+          "label": "窄带链路湿度",
+          "qty": "ratio",
+          "unit": "%",
+          "dtype": "f64",
+          "t_prod_ms": 100,
+          "stale_ms": 5000
+        }
+      ],
+      "values": [
+        { "index": 1, "sub": 0, "base": 60.0, "amplitude": 3.0, "period_ms": 2000, "noise": 0.2 }
+      ]
+    },
+    {
+      "name": "narrow-app",
+      "did": "00000000-00000094",
+      "link_min_ms": 150,
+      "link_mtu": 80,
+      "reqs": [
+        { "qty": "ratio", "unit": "%", "want_ms": 50, "stale_ms": 5000 }
+      ]
+    }
+  ],
+  "links": [
+    { "a": "wide-sensor", "b": "wide-app", "media": "ethernet", "topology": "p2p" },
+    { "a": "narrow-sensor", "b": "narrow-app", "media": "ethernet", "topology": "p2p" }
+  ],
+  "asserts": [
+    { "kind": "binds_ok", "op": ">=", "value": 2, "description": "两条链路都完成绑定" },
+    {
+      "kind": "contract",
+      "device": "wide-sensor",
+      "peer": "wide-app",
+      "field": "t_pub",
+      "op": "==",
+      "value": 150,
+      "tolerance": 0.1,
+      "description": "T_pub = max(T_prod 100, T_want 50, T_link_min 150) = 150，链路下限确实参与计算"
+    },
+    {
+      "kind": "contract",
+      "device": "wide-sensor",
+      "peer": "wide-app",
+      "field": "frame_points",
+      "op": "==",
+      "value": 2,
+      "tolerance": 0.1,
+      "description": "MTU 130 时单帧可承载 2 个 f64 点"
+    },
+    {
+      "kind": "contract",
+      "device": "wide-sensor",
+      "peer": "wide-app",
+      "field": "dtype",
+      "op": "==",
+      "value": 9,
+      "tolerance": 0.1,
+      "description": "MTU 足够时 dtype 保持 f64（不无谓降级）"
+    },
+    {
+      "kind": "contract",
+      "device": "narrow-sensor",
+      "peer": "narrow-app",
+      "field": "frame_points",
+      "op": "==",
+      "value": 1,
+      "tolerance": 0.1,
+      "description": "MTU 不足以容纳 f64 时，协商把单帧点数控到 1"
+    },
+    {
+      "kind": "contract",
+      "device": "narrow-sensor",
+      "peer": "narrow-app",
+      "field": "dtype",
+      "op": "==",
+      "value": 8,
+      "tolerance": 0.1,
+      "description": "MTU 80 时 dtype 收缩为 f32"
+    },
+    {
+      "kind": "contract_unit",
+      "device": "narrow-sensor",
+      "peer": "narrow-app",
+      "expected": "%",
+      "description": "收缩类型不改变单位"
+    }
+  ]
+}
