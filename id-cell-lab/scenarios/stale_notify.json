@@ -1,0 +1,50 @@
+{
+  "name": "来源降级：提供方主动发 STALE，消费方立即降低该点信任权重",
+  "covers": ["FR-038", "FR-042"],
+  "duration_ms": 4000,
+  "seed": 68,
+  "key": "idcell-lab-key",
+  "require_link": true,
+  "link": { "delay_ms": 1, "media": "ethernet", "topology": "p2p", "t_link_min_ms": 1 },
+  "devices": [
+    {
+      "name": "temp-01",
+      "did": "00000000-000000E1",
+      "caps": [
+        {
+          "index": 1,
+          "sub": 0,
+          "label": "水温",
+          "qty": "temperature",
+          "unit": "C",
+          "dtype": "f64",
+          "range": [0, 100],
+          "t_prod_ms": 100,
+          "stale_ms": 2000
+        }
+      ],
+      "values": [
+        { "index": 1, "sub": 0, "base": 25.0, "amplitude": 1.0, "period_ms": 2000 }
+      ]
+    },
+    {
+      "name": "app-01",
+      "did": "00000000-000000E2",
+      "reqs": [
+        { "qty": "temperature", "unit": "C", "want_ms": 100, "stale_ms": 2000, "range": [0, 100] }
+      ]
+    }
+  ],
+  "links": [
+    { "a": "temp-01", "b": "app-01" }
+  ],
+  "faults": [
+    { "at_ms": 1200, "kind": "sensor", "device": "temp-01", "index": 1, "sub": 0, "mode": 2, "value": 0, "intent": "采集通道失效，质量位降为 BAD" }
+  ],
+  "asserts": [
+    { "kind": "binds_ok", "op": ">=", "value": 1, "description": "先建立正常订阅" },
+    { "kind": "stale_sent", "op": ">=", "value": 1, "description": "提供方在质量位降级后主动发出 STALE" },
+    { "kind": "stale_events", "op": ">=", "value": 1, "description": "消费方收到并降低该点信任权重" },
+    { "kind": "frame", "frame": "STALE", "op": ">=", "value": 1, "description": "线上可观察到 STALE 帧" }
+  ]
+}

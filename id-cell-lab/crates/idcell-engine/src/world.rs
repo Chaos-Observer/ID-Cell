@@ -1738,6 +1738,12 @@ impl World {
 
     pub fn set_device_asleep(&mut self, name: &str, on: bool) -> bool {
         if let Some(i) = self.resolve(name) {
+            if on {
+                // FR-046：休眠前主动声明 OFFLINE，消费侧立即进入失效态。
+                let now = self.now_ms;
+                let actions = self.devices[i].go_offline(now, "进入休眠");
+                self.apply_actions(i, actions);
+            }
             self.devices[i].set_asleep(on);
             let now = self.now_ms;
             self.devices[i].refresh_state(now);
@@ -1769,6 +1775,12 @@ impl World {
     /// 电源开关：断电后设备停止收发与所有定时行为。
     pub fn set_device_power(&mut self, name: &str, on: bool) -> bool {
         if let Some(i) = self.resolve(name) {
+            if !on {
+                // FR-046：断电前尽力主动声明 OFFLINE。
+                let now = self.now_ms;
+                let actions = self.devices[i].go_offline(now, "断电");
+                self.apply_actions(i, actions);
+            }
             self.devices[i].set_power(on);
             let now = self.now_ms;
             self.devices[i].refresh_state(now);
@@ -2314,6 +2326,16 @@ impl World {
 
     pub fn total_stale_events(&self) -> u64 {
         self.devices.iter().map(|d| d.counters.stale_events).sum()
+    }
+
+    /// 提供方主动发出的 STALE 帧数（FR-042）。
+    pub fn total_stale_sent(&self) -> u64 {
+        self.devices.iter().map(|d| d.counters.stale_sent).sum()
+    }
+
+    /// 主动声明离线时发出的 OFFLINE 帧数（FR-046）。
+    pub fn total_offline_sent(&self) -> u64 {
+        self.devices.iter().map(|d| d.counters.offline_sent).sum()
     }
 
     pub fn total_timeouts(&self) -> u64 {

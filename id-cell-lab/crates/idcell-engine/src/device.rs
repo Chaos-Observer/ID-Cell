@@ -273,6 +273,8 @@ pub struct Session {
     pub next_retry_ms: u64,
     pub subscribed: bool,
     pub stale: bool,
+    /// 提供方视角：本轮降级是否已主动发过 STALE（FR-042），恢复 GOOD 后复位。
+    pub stale_announced: bool,
     pub error: Option<ErrCode>,
     pub nonce: [u8; 16],
     pub bind_phase: u8,
@@ -301,6 +303,7 @@ impl Session {
             next_retry_ms: 0,
             subscribed: false,
             stale: false,
+            stale_announced: false,
             error: None,
             nonce: [0; 16],
             bind_phase: 0,
@@ -317,7 +320,11 @@ pub struct DeviceCounters {
     pub binds_fail: u64,
     pub retries: u64,
     pub stale_events: u64,
+    /// 提供方主动发出的 STALE 帧数（FR-042）。
+    pub stale_sent: u64,
     pub session_timeouts: u64,
+    /// 主动声明离线时发出的 OFFLINE 帧数（FR-046）。
+    pub offline_sent: u64,
     pub writes_ok: u64,
     pub writes_rejected: u64,
     /// MATCH 拒绝时逐条写出的未满足约束数（FR-013）。
@@ -1656,6 +1663,7 @@ impl Device {
         self.check_heartbeats(now, &mut out);
         self.check_leases(now, &mut out);
         self.check_consumer_stale(now, &mut out);
+        self.check_provider_stale(now, &mut out);
         self.check_queries(now, &mut out);
         self.check_desc_frag(now, &mut out);
         self.check_groups(now, &mut out);
@@ -2342,6 +2350,50 @@ impl Device {
                     peer,
                     format!("{} ms 未更新，超过 T_stale={} ms", now.saturating_sub(s.last_update_ms), stale_after),
                 ));
+            }
+        }
+    }
+
+    /// FR-042：提供方在来源降级（质量位非 GOOD）时主动发一次 STALE，
+    /// 恢复 GOOD 后复位，下一次降级再发。消费方据此立即降低该点信任权重。
+    fn check_provider_stale(&mut self, now: u64, out: &mut Vec<Action>) {
+        let peers: Vec<Did> = self.sessions.keys().copied().collect();
+        for peer in peers {
+            let Some(s) = self.sessions.get(&peer).cloned() else {
+                continue;
+            };
+            if s.stage != Stage::Active || s.role != Role::Provider || !s.subscribed {
+                continue;
+            }
+            let Some(c) = s.contract.clone() else {
+                continue;
+            };
+            let q = self
+                .points
+                .get(&(c.index, c.sub))
+                .map(|p| p.quality)
+                .unwrap_or(quality::GOOD);
+            let degraded = q != quality::GOOD;
+            if degraded && !s.stale_announced {
+                let txn = self.next_txn();
+                let mut w = TlvWriter::new();
+                w.put_u16(c.index, c.sub, tlv_type::INDEX, c.index);
+                w.field_u8(tlv_type::QUALITY, q);
+                w.field_str(tlv_type::STALE, "来源降级，降低该点信任权重");
+                out.push(self.frame(now, ftype::STALE, peer, txn, w.finish()));
+                self.counters.stale_sent += 1;
+                if let Some(sess) = self.sessions.get_mut(&peer) {
+                    sess.stale_announced = true;
+                }
+                out.push(self.trace(
+                    "stale_sent",
+                    peer,
+                    format!("{}/{} 质量位降级为 {}，主动发 STALE", c.index, c.sub, q),
+                ));
+            } else if !degraded && s.stale_announced {
+                if let Some(sess) = self.sessions.get_mut(&peer) {
+                    sess.stale_announced = false;
+                }
             }
         }
     }
@@ -4624,13 +4676,38 @@ impl Device {
     }
 
     fn on_stale(&mut self, now: u64, f: &Frame, out: &mut Vec<Action>) {
-        let _ = (now, f);
-        for v in self.recv.values_mut() {
-            v.stale = true;
-            v.quality = quality::UNCERTAIN;
+        let _ = now;
+        let Ok(tlvs) = decode_tlvs(&f.payload) else {
+            return;
+        };
+        let key = tlvs
+            .iter()
+            .find(|t| t.typ == tlv_type::INDEX)
+            .map(|t| (t.as_u16().unwrap_or(0), t.sub));
+        let q = get_u8(&tlvs, tlv_type::QUALITY).unwrap_or(quality::UNCERTAIN);
+        match key {
+            Some(k) => {
+                if let Some(v) = self.recv.get_mut(&k) {
+                    v.stale = true;
+                    v.quality = q;
+                }
+            }
+            None => {
+                for v in self.recv.values_mut() {
+                    v.stale = true;
+                    v.quality = q;
+                }
+            }
         }
         self.counters.stale_events += 1;
-        out.push(self.trace("stale_notice", f.src, "对端声明来源降级，降低该点信任权重".to_string()));
+        out.push(self.trace(
+            "stale_notice",
+            f.src,
+            match key {
+                Some((i, s)) => format!("对端声明 {i}/{s} 来源降级，降低该点信任权重"),
+                None => "对端声明来源降级，降低该点信任权重".to_string(),
+            },
+        ));
     }
 
     fn on_offline(&mut self, now: u64, f: &Frame, out: &mut Vec<Action>) {
@@ -4642,6 +4719,8 @@ impl Device {
             v.stale = true;
             v.quality = quality::BAD;
         }
+        // 主动离网同样是一次来源降级，计入 stale_events。
+        self.counters.stale_events += 1;
         out.push(self.trace("offline", f.src, "对端声明离线".to_string()));
         let _ = now;
     }
@@ -4807,6 +4886,27 @@ impl Device {
             self.frame(now, ftype::UNSUB, peer, txn, w.finish()),
             self.trace("unsubscribe", peer, format!("退订 {index}/{sub}")),
         ]
+    }
+
+    /// 有序离网：向所有活跃对端主动发 OFFLINE（FR-046），
+    /// 让消费侧立即按契约进入失效态，而不是等心跳超时。
+    pub fn go_offline(&mut self, now: u64, reason: &str) -> Vec<Action> {
+        let mut out = Vec::new();
+        let peers: Vec<Did> = self
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.stage == Stage::Active)
+            .map(|(p, _)| *p)
+            .collect();
+        for peer in peers {
+            let txn = self.next_txn();
+            let mut w = TlvWriter::new();
+            w.field_str(err_field::REASON, reason);
+            out.push(self.frame(now, ftype::OFFLINE, peer, txn, w.finish()));
+            self.counters.offline_sent += 1;
+            out.push(self.trace("offline_sent", peer, format!("主动声明离线：{reason}")));
+        }
+        out
     }
 
     pub fn set_asleep(&mut self, asleep: bool) {
