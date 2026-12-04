@@ -17,6 +17,8 @@
 //!   frame        —— 帧类型计数，frame 字段为类型名（如 EVENT）
 //!   contract     —— 会话契约字段（field: t_pub/stale/dtype/frame_points/mtu，FR-090）
 //!   contract_unit —— 会话契约协商出的单位（expected 字段）
+//!   offline_reason —— 收到的离线事件按原因码计数（field 为原因名，NFR-042）
+//!   offline_last_ok —— 某设备最近一次离线的原因码与最后成功交互时刻（NFR-042）
 
 use crate::model::AssertDef;
 use idcell_engine::{json_escape, Stage, World};
@@ -311,8 +313,43 @@ pub fn evaluate_one(world: &World, def: &AssertDef) -> AssertResult {
             result.passed = compare(&def.op, count, def.value, def.tolerance);
             result.detail = format!("帧 {name} 计数 {count} {} {}", def.op, def.value);
         }
-        "contract" => {
-            let Some(c) = world.contract_of(&def.device, &def.peer) else {
+        "offline_reason" => {
+            match idcell_core::consts::offline_reason::from_name(&def.field) {
+                Some(code) => {
+                    let count = world.offline_reason_count(code) as f64;
+                    result.passed = compare(&def.op, count, def.value, def.tolerance);
+                    result.detail = format!(
+                        "离线原因 {}（{}）计数 {count} {} {}",
+                        def.field, code, def.op, def.value
+                    );
+                }
+                None => {
+                    result.detail = format!("未知离线原因 {}", def.field);
+                }
+            }
+        }
+        "offline_last_ok" => {
+            let want = idcell_core::consts::offline_reason::from_name(&def.field);
+            match world.last_offline(&def.device) {
+                Some((code, last_ok)) if Some(code) == want => {
+                    result.passed = compare(&def.op, last_ok as f64, def.value, def.tolerance);
+                    result.detail = format!(
+                        "{} 最近离线 {}，最后成功交互 {last_ok} ms {} {}",
+                        def.device,
+                        idcell_core::consts::offline_reason::name(code),
+                        def.op,
+                        def.value
+                    );
+                }
+                other => {
+                    result.detail = format!(
+                        "{} 最近离线 {:?}，期望原因 {}",
+                        def.device, other, def.field
+                    );
+                }
+            }
+        }
+        "contract" => {            let Some(c) = world.contract_of(&def.device, &def.peer) else {
                 result.detail = format!("{}/{} 无契约", def.device, def.peer);
                 return result;
             };

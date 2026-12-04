@@ -1,9 +1,10 @@
 //! 虚拟设备：能力/需求、六段管道状态机、运行期租约/心跳/发布/抢占。
 
 use idcell_core::consts::{
-    bind_phase, dtype, err_field, ftype, group_phase, query_mode, quality, response_mode, tlv_type,
-    CONFIG_MIN_PERM, DISCOVER_PROBE, FLAG_COMPRESS, FLAG_ENCRYPT, FLAG_HISTORY, FLAG_NEEDACK,
-    HDR_LEN, MAX_PAYLOAD, ROLE_CAPABILITY, ROLE_REQUIREMENT, TLV_HDR_LEN, TRAILER_LEN,
+    bind_phase, dtype, err_field, ftype, group_phase, offline_reason, query_mode, quality,
+    response_mode, tlv_type, CONFIG_MIN_PERM, DISCOVER_PROBE, FLAG_COMPRESS, FLAG_ENCRYPT,
+    FLAG_HISTORY, FLAG_NEEDACK, HDR_LEN, MAX_PAYLOAD, ROLE_CAPABILITY, ROLE_REQUIREMENT,
+    TLV_HDR_LEN, TRAILER_LEN,
 };
 use idcell_core::desc::{constraint_misses, matches_public, ConstraintMiss};
 use idcell_core::{
@@ -420,6 +421,8 @@ pub struct DeviceCounters {
     pub session_timeouts: u64,
     /// 主动声明离线时发出的 OFFLINE 帧数（FR-046）。
     pub offline_sent: u64,
+    /// 收到的 OFFLINE 按原因码归类计数（NFR-042）。
+    pub offline_reason_counts: [u64; 8],
     pub writes_ok: u64,
     pub writes_rejected: u64,
     /// MATCH 拒绝时逐条写出的未满足约束数（FR-013）。
@@ -882,6 +885,10 @@ pub struct Device {
     pub dup_seen: BTreeMap<(Did, u16, u8, u8), u64>,
     /// 上一次处理该请求时的应答帧；重复请求只重放应答，不重复改变状态。
     pub dup_reply: BTreeMap<(Did, u16, u8, u8), Vec<(Did, Frame)>>,
+    /// 最近一次收到的离线原因码（NFR-042）；None 表示从未收到 OFFLINE。
+    pub last_offline_reason: Option<u8>,
+    /// 最近一次 OFFLINE 携带的“最后一次成功交互时刻”（ms）（NFR-042）。
+    pub last_offline_ok_ms: u64,
 }
 
 impl Device {
@@ -985,6 +992,8 @@ impl Device {
             used_nonces: BTreeMap::new(),
             dup_seen: BTreeMap::new(),
             dup_reply: BTreeMap::new(),
+            last_offline_reason: None,
+            last_offline_ok_ms: 0,
         }
     }
 
@@ -5252,6 +5261,22 @@ impl Device {
     }
 
     fn on_offline(&mut self, now: u64, f: &Frame, out: &mut Vec<Action>) {
+        let tlvs = decode_tlvs(&f.payload).unwrap_or_default();
+        let code = get_u8(&tlvs, tlv_type::OFFLINE_REASON).unwrap_or(offline_reason::LINK_DOWN);
+        // NFR-042：原因码必须落在可枚举集合内；越界值单独归入 unknown 桶，便于诊断。
+        let bucket = if offline_reason::is_valid(code) {
+            code as usize
+        } else {
+            offline_reason::COUNT
+        };
+        if bucket < self.counters.offline_reason_counts.len() {
+            self.counters.offline_reason_counts[bucket] += 1;
+        }
+        let last_ok = get_u64(&tlvs, tlv_type::LAST_OK_MS)
+            .or_else(|| self.sessions.get(&f.src).map(|s| s.last_rx_ms))
+            .unwrap_or(now);
+        self.last_offline_reason = Some(code);
+        self.last_offline_ok_ms = last_ok;
         if let Some(s) = self.sessions.get_mut(&f.src) {
             s.stage = Stage::Closed;
             s.error = Some(ErrCode::Unavailable);
@@ -5262,8 +5287,16 @@ impl Device {
         }
         // 主动离网同样是一次来源降级，计入 stale_events。
         self.counters.stale_events += 1;
-        out.push(self.trace("offline", f.src, "对端声明离线".to_string()));
-        let _ = now;
+        out.push(self.trace(
+            "offline",
+            f.src,
+            format!(
+                "对端声明离线：原因 {}（{}），最后成功交互 {} ms",
+                offline_reason::name(code),
+                code,
+                last_ok
+            ),
+        ));
     }
 
     fn on_error(&mut self, now: u64, f: &Frame, out: &mut Vec<Action>) {
@@ -5443,7 +5476,8 @@ impl Device {
 
     /// 有序离网：向所有活跃对端主动发 OFFLINE（FR-046），
     /// 让消费侧立即按契约进入失效态，而不是等心跳超时。
-    pub fn go_offline(&mut self, now: u64, reason: &str) -> Vec<Action> {
+    /// NFR-042：OFFLINE 必须携带可枚举原因码与最后一次成功交互时刻。
+    pub fn go_offline(&mut self, now: u64, reason_code: u8, reason_text: &str) -> Vec<Action> {
         let mut out = Vec::new();
         let peers: Vec<Did> = self
             .sessions
@@ -5452,12 +5486,28 @@ impl Device {
             .map(|(p, _)| *p)
             .collect();
         for peer in peers {
+            let last_ok = self
+                .sessions
+                .get(&peer)
+                .map(|s| s.last_rx_ms)
+                .unwrap_or(now);
             let txn = self.next_txn();
             let mut w = TlvWriter::new();
-            w.field_str(err_field::REASON, reason);
+            w.field_u8(tlv_type::OFFLINE_REASON, reason_code);
+            w.field_u64(tlv_type::LAST_OK_MS, last_ok);
+            w.field_str(err_field::REASON, reason_text);
             out.push(self.frame(now, ftype::OFFLINE, peer, txn, w.finish()));
             self.counters.offline_sent += 1;
-            out.push(self.trace("offline_sent", peer, format!("主动声明离线：{reason}")));
+            out.push(self.trace(
+                "offline_sent",
+                peer,
+                format!(
+                    "主动声明离线：{}（{}），最后成功交互 {} ms",
+                    offline_reason::name(reason_code),
+                    reason_text,
+                    last_ok
+                ),
+            ));
         }
         out
     }

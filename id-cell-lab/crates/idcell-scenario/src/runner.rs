@@ -104,6 +104,11 @@ pub fn apply_fault(world: &mut World, f: &FaultDef) -> Result<(), String> {
         "power_on" => world.set_device_power(&f.device, true),
         "replay_auth" => world.replay_auth(&f.device),
         "history_unmarked" => world.inject_unmarked_history(&f.device, &f.peer),
+        "offline" => {
+            let code = idcell_core::consts::offline_reason::from_name(&f.code)
+                .unwrap_or(idcell_core::consts::offline_reason::POLICY_REJECTED);
+            world.force_offline(&f.device, code)
+        }
         "time_probe" => world.probe_clock(&f.device, &f.peer),
         "read" => world.request_read(&f.device, &f.peer, f.index, f.sub),
         "write" => world.request_write_in(

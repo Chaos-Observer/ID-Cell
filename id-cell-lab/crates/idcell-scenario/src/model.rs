@@ -562,6 +562,8 @@ pub struct FaultDef {
     /// cmd 故障：仿真执行耗时与是否失败（失败必须在 DONE 中给出原因）
     pub exec_ms: u32,
     pub fail: bool,
+    /// offline 故障：主动离网原因码名称（NFR-042）。
+    pub code: String,
 }
 
 #[derive(Debug, Clone)]
@@ -1018,6 +1020,7 @@ fn parse_fault(v: &Json) -> Result<FaultDef, String> {
         flags: v.u64_field("flags").unwrap_or(0) as u8,
         group_id: v.u64_field("group_id").unwrap_or(0) as u16,
         expected: v.str_field("expected").unwrap_or_default(),
+        code: v.str_field("code").unwrap_or_default(),
         response_timeout_ms: v.u64_field("response_timeout_ms").unwrap_or(1000) as u32,
         group_epoch: v.u64_field("group_epoch").unwrap_or(1) as u32,
         response_mode: match v.str_field("response_mode").as_deref() {

@@ -1,0 +1,84 @@
+{
+  "name": "离线原因码可枚举且可区分：七类原因各一（NFR-042）",
+  "covers": ["NFR-042"],
+  "duration_ms": 4000,
+  "seed": 42,
+  "key": "idcell-lab-key",
+  "require_link": true,
+  "link": { "delay_ms": 1, "media": "ethernet", "topology": "p2p", "t_link_min_ms": 1 },
+  "devices": [
+    {
+      "name": "p-link", "did": "00000000-000000B1",
+      "caps": [{ "index": 1, "sub": 0, "label": "压1", "qty": "pressure", "unit": "kPa", "dtype": "f64", "t_prod_ms": 100, "stale_ms": 800 }],
+      "values": [{ "index": 1, "sub": 0, "base": 300.0, "amplitude": 5.0, "period_ms": 1500 }]
+    },
+    { "name": "c-link", "did": "00000000-000000C1", "reqs": [{ "qty": "pressure", "unit": "kPa", "want_ms": 100, "stale_ms": 800 }] },
+    {
+      "name": "p-hb", "did": "00000000-000000B2",
+      "caps": [{ "index": 1, "sub": 0, "label": "压2", "qty": "pressure", "unit": "kPa", "dtype": "f64", "t_prod_ms": 100, "stale_ms": 800 }],
+      "values": [{ "index": 1, "sub": 0, "base": 300.0, "amplitude": 5.0, "period_ms": 1500 }]
+    },
+    { "name": "c-hb", "did": "00000000-000000C2", "reqs": [{ "qty": "pressure", "unit": "kPa", "want_ms": 100, "stale_ms": 800 }] },
+    {
+      "name": "p-cred", "did": "00000000-000000B3",
+      "caps": [{ "index": 1, "sub": 0, "label": "压3", "qty": "pressure", "unit": "kPa", "dtype": "f64", "t_prod_ms": 100, "stale_ms": 800 }],
+      "values": [{ "index": 1, "sub": 0, "base": 300.0, "amplitude": 5.0, "period_ms": 1500 }]
+    },
+    { "name": "c-cred", "did": "00000000-000000C3", "reqs": [{ "qty": "pressure", "unit": "kPa", "want_ms": 100, "stale_ms": 800 }] },
+    {
+      "name": "p-auth", "did": "00000000-000000B4",
+      "caps": [{ "index": 1, "sub": 0, "label": "压4", "qty": "pressure", "unit": "kPa", "dtype": "f64", "t_prod_ms": 100, "stale_ms": 800 }],
+      "values": [{ "index": 1, "sub": 0, "base": 300.0, "amplitude": 5.0, "period_ms": 1500 }]
+    },
+    { "name": "c-auth", "did": "00000000-000000C4", "reqs": [{ "qty": "pressure", "unit": "kPa", "want_ms": 100, "stale_ms": 800 }] },
+    {
+      "name": "p-desc", "did": "00000000-000000B5",
+      "caps": [{ "index": 1, "sub": 0, "label": "压5", "qty": "pressure", "unit": "kPa", "dtype": "f64", "t_prod_ms": 100, "stale_ms": 800 }],
+      "values": [{ "index": 1, "sub": 0, "base": 300.0, "amplitude": 5.0, "period_ms": 1500 }]
+    },
+    { "name": "c-desc", "did": "00000000-000000C5", "reqs": [{ "qty": "pressure", "unit": "kPa", "want_ms": 100, "stale_ms": 800 }] },
+    {
+      "name": "p-arb", "did": "00000000-000000B6",
+      "caps": [{ "index": 1, "sub": 0, "label": "压6", "qty": "pressure", "unit": "kPa", "dtype": "f64", "t_prod_ms": 100, "stale_ms": 800 }],
+      "values": [{ "index": 1, "sub": 0, "base": 300.0, "amplitude": 5.0, "period_ms": 1500 }]
+    },
+    { "name": "c-arb", "did": "00000000-000000C6", "reqs": [{ "qty": "pressure", "unit": "kPa", "want_ms": 100, "stale_ms": 800 }] },
+    {
+      "name": "p-policy", "did": "00000000-000000B7",
+      "caps": [{ "index": 1, "sub": 0, "label": "压7", "qty": "pressure", "unit": "kPa", "dtype": "f64", "t_prod_ms": 100, "stale_ms": 800 }],
+      "values": [{ "index": 1, "sub": 0, "base": 300.0, "amplitude": 5.0, "period_ms": 1500 }]
+    },
+    { "name": "c-policy", "did": "00000000-000000C7", "reqs": [{ "qty": "pressure", "unit": "kPa", "want_ms": 100, "stale_ms": 800 }] }
+  ],
+  "links": [
+    { "a": "p-link", "b": "c-link", "media": "ethernet", "topology": "p2p" },
+    { "a": "p-hb", "b": "c-hb", "media": "ethernet", "topology": "p2p" },
+    { "a": "p-cred", "b": "c-cred", "media": "ethernet", "topology": "p2p" },
+    { "a": "p-auth", "b": "c-auth", "media": "ethernet", "topology": "p2p" },
+    { "a": "p-desc", "b": "c-desc", "media": "ethernet", "topology": "p2p" },
+    { "a": "p-arb", "b": "c-arb", "media": "ethernet", "topology": "p2p" },
+    { "a": "p-policy", "b": "c-policy", "media": "ethernet", "topology": "p2p" }
+  ],
+  "faults": [
+    { "at_ms": 2000, "kind": "offline", "device": "p-link", "code": "link_down" },
+    { "at_ms": 2000, "kind": "offline", "device": "p-hb", "code": "heartbeat_timeout" },
+    { "at_ms": 2000, "kind": "offline", "device": "p-cred", "code": "credential_expired" },
+    { "at_ms": 2000, "kind": "offline", "device": "p-auth", "code": "auth_rejected" },
+    { "at_ms": 2000, "kind": "offline", "device": "p-desc", "code": "desc_changed" },
+    { "at_ms": 2000, "kind": "offline", "device": "p-arb", "code": "arb_lost" },
+    { "at_ms": 2000, "kind": "offline", "device": "p-policy", "code": "policy_rejected" }
+  ],
+  "asserts": [
+    { "kind": "binds_ok", "op": ">=", "value": 14, "description": "七对设备全部完成绑定" },
+    { "kind": "offline_reason", "field": "link_down", "op": "==", "value": 1, "description": "链路断开可归类" },
+    { "kind": "offline_reason", "field": "heartbeat_timeout", "op": "==", "value": 1, "description": "心跳超时可归类" },
+    { "kind": "offline_reason", "field": "credential_expired", "op": "==", "value": 1, "description": "凭证过期/撤销可归类" },
+    { "kind": "offline_reason", "field": "auth_rejected", "op": "==", "value": 1, "description": "授权被拒可归类" },
+    { "kind": "offline_reason", "field": "desc_changed", "op": "==", "value": 1, "description": "描述符变更可归类" },
+    { "kind": "offline_reason", "field": "arb_lost", "op": "==", "value": 1, "description": "仲裁域丢失可归类" },
+    { "kind": "offline_reason", "field": "policy_rejected", "op": "==", "value": 1, "description": "策略拒绝可归类" },
+    { "kind": "offline_last_ok", "device": "c-link", "field": "link_down", "op": ">", "value": 0, "description": "离线事件携带原因码与最后成功交互时刻" },
+    { "kind": "offline_last_ok", "device": "c-hb", "field": "heartbeat_timeout", "op": ">", "value": 0, "description": "心跳超时离线携带最后成功交互时刻" },
+    { "kind": "offline_last_ok", "device": "c-arb", "field": "arb_lost", "op": ">", "value": 0, "description": "仲裁域丢失离线携带最后成功交互时刻" }
+  ]
+}

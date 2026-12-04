@@ -377,7 +377,11 @@ impl World {
             if on {
                 // FR-046：休眠前主动声明 OFFLINE，消费侧立即进入失效态。
                 let now = self.now_ms;
-                let actions = self.devices[i].go_offline(now, "进入休眠");
+                let actions = self.devices[i].go_offline(
+                    now,
+                    idcell_core::consts::offline_reason::POLICY_REJECTED,
+                    "进入休眠",
+                );
                 self.apply_actions(i, actions);
             }
             self.devices[i].set_asleep(on);
@@ -414,7 +418,11 @@ impl World {
             if !on {
                 // FR-046：断电前尽力主动声明 OFFLINE。
                 let now = self.now_ms;
-                let actions = self.devices[i].go_offline(now, "断电");
+                let actions = self.devices[i].go_offline(
+                    now,
+                    idcell_core::consts::offline_reason::LINK_DOWN,
+                    "断电",
+                );
                 self.apply_actions(i, actions);
             }
             self.devices[i].set_power(on);
@@ -899,6 +907,34 @@ impl World {
         self.apply_actions(pi, actions);
         self.schedule_wake(pi);
         true
+    }
+
+    /// 让设备以指定原因码主动离网，用于七种离线原因的可区分性验证（NFR-042）。
+    pub fn force_offline(&mut self, device: &str, code: u8) -> bool {
+        let Some(di) = self.resolve(device) else {
+            return false;
+        };
+        let now = self.now_ms;
+        let name = idcell_core::consts::offline_reason::name(code);
+        let actions = self.devices[di].go_offline(now, code, name);
+        self.apply_actions(di, actions);
+        self.schedule_wake(di);
+        true
+    }
+
+    /// 收到的离线事件按原因码归类计数（NFR-042）。
+    pub fn offline_reason_count(&self, code: u8) -> u64 {
+        let idx = code as usize;
+        self.devices
+            .iter()
+            .map(|d| d.counters.offline_reason_counts.get(idx).copied().unwrap_or(0))
+            .sum()
+    }
+
+    /// 某设备最近一次收到 OFFLINE 的原因码与最后成功交互时刻（NFR-042）。
+    pub fn last_offline(&self, device: &str) -> Option<(u8, u64)> {
+        let d = self.device(device)?;
+        d.last_offline_reason.map(|c| (c, d.last_offline_ok_ms))
     }
 
     /// 某设备最近一次查询聚合到的应答条数（断言/接口用）。

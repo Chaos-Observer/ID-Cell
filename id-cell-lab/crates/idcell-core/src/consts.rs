@@ -184,6 +184,10 @@ pub mod tlv_type {
     pub const HISTORY_SESSION: u8 = 0x68;
     /// 历史补发：原授权纪元 grant_epoch（u64）。
     pub const HISTORY_EPOCH: u8 = 0x69;
+    /// 离线原因码（u8，见 offline_reason）（NFR-042）。
+    pub const OFFLINE_REASON: u8 = 0x6A;
+    /// 最后一次成功交互时刻（u64，ms）（NFR-042）。
+    pub const LAST_OK_MS: u8 = 0x6B;
     /// 组播组号（u16/u32 大端）。
     pub const GROUP_ID: u8 = 0x7A;
     /// 组声明响应模式：0=不要求响应，1=要求响应（可靠组播）。
@@ -451,6 +455,49 @@ pub mod presence {
     pub const ONLINE: u8 = 0;
     pub const ASLEEP: u8 = 1;
     pub const OFFLINE: u8 = 2;
+}
+
+// 离线原因码（NFR-042）：MUST 可归入以下可枚举集合，且可相互区分。
+pub mod offline_reason {
+    pub const LINK_DOWN: u8 = 0;
+    pub const HEARTBEAT_TIMEOUT: u8 = 1;
+    pub const CREDENTIAL_EXPIRED: u8 = 2;
+    pub const AUTH_REJECTED: u8 = 3;
+    pub const DESC_CHANGED: u8 = 4;
+    pub const ARB_LOST: u8 = 5;
+    pub const POLICY_REJECTED: u8 = 6;
+    /// 枚举个数；原因码取值必须落在 0..COUNT。
+    pub const COUNT: usize = 7;
+
+    pub fn name(code: u8) -> &'static str {
+        match code {
+            LINK_DOWN => "link_down",
+            HEARTBEAT_TIMEOUT => "heartbeat_timeout",
+            CREDENTIAL_EXPIRED => "credential_expired",
+            AUTH_REJECTED => "auth_rejected",
+            DESC_CHANGED => "desc_changed",
+            ARB_LOST => "arb_lost",
+            POLICY_REJECTED => "policy_rejected",
+            _ => "unknown",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<u8> {
+        Some(match name {
+            "link_down" => LINK_DOWN,
+            "heartbeat_timeout" => HEARTBEAT_TIMEOUT,
+            "credential_expired" => CREDENTIAL_EXPIRED,
+            "auth_rejected" => AUTH_REJECTED,
+            "desc_changed" => DESC_CHANGED,
+            "arb_lost" => ARB_LOST,
+            "policy_rejected" => POLICY_REJECTED,
+            _ => return None,
+        })
+    }
+
+    pub fn is_valid(code: u8) -> bool {
+        (code as usize) < COUNT
+    }
 }
 
 pub const INDEX_ANY: u16 = 0xFFFF;
