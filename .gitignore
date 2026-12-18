@@ -1,1 +1,6 @@
 .workbuddy
+/.trae/
+/.trae-html-share-packages/
+/id-cell-lab/target/
+/id-cell-refimpl/build/
+__pycache__/
