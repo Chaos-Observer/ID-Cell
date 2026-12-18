@@ -592,7 +592,7 @@ static int node_forward_probe(idcell_node_t *n, const idcell_frame_t *f)
             if (t.len != 1 || out.payload[off] == 0) return IDCELL_E_RANGE;
             out.payload[off]--;
             if (idcell_frame_encode(&out, wire, sizeof(wire), &len) < 0) return IDCELL_E_RANGE;
-            return n->tr.send(n->tr.ctx, wire, len) < 0 ? IDCELL_E_UNSAFE : IDCELL_OK;
+            return n->tr.send(n->tr.ctx, wire, len) != 0 ? IDCELL_E_UNSAFE : IDCELL_OK;
         }
     }
     return IDCELL_E_UNSAFE;
@@ -1083,6 +1083,29 @@ static void node_on_match(idcell_node_t *n, const idcell_frame_t *f)
 }
 
 /* 收到 MATCH 响应：我方是需求方 */
+/* Tagged requests must still match the advertised semantic identity.
+ * Untagged installations keep their existing behavior. */
+static int has_purpose_requirements(const idcell_node_t *n)
+{
+    int i;
+    for (i = 0; i < n->req_count; i++)
+        if (n->reqs[i].purpose[0]) return 1;
+    return 0;
+}
+
+static int purpose_matches_requirements(const idcell_node_t *n, const idcell_cap_store_t *cs)
+{
+    int i;
+    if (!has_purpose_requirements(n)) return 1;
+    for (i = 0; i < n->req_count; i++) {
+        const idcell_requirement_t *req = &n->reqs[i];
+        if ((req->index != 0xFFFF && req->index != cs->index) ||
+            req->qty != cs->qty || req->kind != cs->kind) continue;
+        if (!req->purpose[0] || !strcmp(req->purpose, cs->purpose)) return 1;
+    }
+    return 0;
+}
+
 static void node_on_match_result(idcell_node_t *n, const idcell_frame_t *f)
 {
     idcell_peer_t *p = peer_get_or_add(n, &f->src);
@@ -1132,6 +1155,18 @@ static void node_on_match_result(idcell_node_t *n, const idcell_frame_t *f)
             node_send_error(n, &f->src, f->txn, IDCELL_E_UNSAFE, unit, -1, -1,
                             "匹配结果缺少逐点 schema_id");
             return;
+        }
+
+        if (has_purpose_requirements(n)) {
+            int i;
+            for (i = 0; i < p->cap_count; i++)
+                if (p->caps[i].index == cap_index && p->caps[i].sub == sub) break;
+            if (i == p->cap_count || !purpose_matches_requirements(n, &p->caps[i])) {
+                p->pending_pt_count = 0;
+                node_send_error(n, &f->src, f->txn, IDCELL_E_NOMATCH, "purpose", -1, -1,
+                                "匹配结果的公共用途与需求不符");
+                return;
+            }
         }
 
         /* 需求方侧校验：返回的单位必须落在自己声明的可接受集合内 */
@@ -1219,6 +1254,29 @@ static void node_on_match_result(idcell_node_t *n, const idcell_frame_t *f)
             pt->t_prod_ms  = t_prod;
             pt->t_pub_ms   = t_prod;
             pt->ttl_ms     = t_stale;
+            /* MATCH_RES identifies a point, not a request position. Preserve
+             * explicit per-point timing when the association is unambiguous. */
+            const idcell_requirement_t *matched = NULL;
+            for (int j = 0; j < n->req_count; ++j) {
+                const idcell_requirement_t *req = &n->reqs[j];
+                if (strcmp(req->unit, unit)) continue;
+                if (req->index != cap_index) {
+                    if (req->index != 0xFFFF || !req->purpose[0]) continue;
+                    int k;
+                    for (k = 0; k < p->cap_count; k++)
+                        if (p->caps[k].index == cap_index && p->caps[k].sub == sub &&
+                            req->qty == p->caps[k].qty && req->kind == p->caps[k].kind &&
+                            !strcmp(req->purpose, p->caps[k].purpose)) break;
+                    if (k == p->cap_count) continue;
+                }
+                if (matched) { matched = NULL; break; }
+                matched = req;
+            }
+            if (matched) {
+                pt->t_want_ms = matched->want_ms;
+                if (matched->stale_ms && (!pt->ttl_ms || matched->stale_ms < pt->ttl_ms))
+                    pt->ttl_ms = matched->stale_ms;
+            }
             pt->dtype      = r_dtype;
             pt->scale_exp  = r_scale;
             pt->schema_id  = r_schema;
@@ -1365,6 +1423,9 @@ static int authorized_point_matches(idcell_node_t *n, const idcell_cap_store_t *
     int i, accepted;
     double converted;
     idcell_conv_t conv;
+    if (!purpose_matches_requirements(n, cs)) return 0;
+    if ((cs->dir & IDCELL_DIR_WRITE) &&
+        (cs->invertible != 1 || cs->fail_action > IDCELL_FAIL_DAMP)) return 0;
     if (cs->fail_action != pt->degrade || cs->provenance != pt->prov ||
         cs->perm > pt->perm ||
         (cs->min_sync_ms && pt->t_pub_ms < cs->min_sync_ms) ||
@@ -1431,6 +1492,13 @@ static int verify_authorized_descriptors(idcell_node_t *n, idcell_peer_t *p,
                 p->pending_pts[j].sub == got[i].sub) break;
         if (j == p->pending_pt_count || !authorized_point_matches(n, &got[i], &p->pending_pts[j]))
             return IDCELL_E_UNSAFE;
+        for (j = 0; j < p->cap_count; j++) {
+            if (p->caps[j].index == got[i].index && p->caps[j].sub == got[i].sub) {
+                if (strcmp(p->caps[j].purpose, got[i].purpose)) return IDCELL_E_UNSAFE;
+                break;
+            }
+        }
+        if (has_purpose_requirements(n) && j == p->cap_count) return IDCELL_E_UNSAFE;
     }
     for (i = 0; i < count; i++) {
         for (j = 0; j < p->pending_pt_count; j++) {
@@ -1515,7 +1583,8 @@ static void node_on_negotiate(idcell_node_t *n, const idcell_frame_t *f)
         if (pt->ttl_ms && pt->t_pub_ms > pt->ttl_ms) {
             char reason[96];
             snprintf(reason, sizeof(reason),
-                     "T_pub=%ums 超过保鲜上限 %ums", pt->t_pub_ms, pt->ttl_ms);
+                     "T_pub=%u T_prod=%u T_want=%u T_link_min=%u T_stale=%u ms",
+                     pt->t_pub_ms, pt->t_prod_ms, t_want, n->profile.t_link_min_ms, pt->ttl_ms);
             node_send_error(n, &f->src, f->txn, IDCELL_E_NEGOTIATE,
                             pt->unit, -1, -1, reason);
             return;
@@ -2256,7 +2325,7 @@ static idcell_contract_point_t *contract_point(idcell_peer_t *p,
     return NULL;
 }
 
-static int peer_lease_valid(const idcell_node_t *n, const idcell_peer_t *p)
+int peer_lease_valid(const idcell_node_t *n, const idcell_peer_t *p)
 {
     return p && !n->asleep && !p->suspended && !p->recovery && !p->offline &&
            p->has_contract && p->owner_token && !time_reached(n->now_ms, p->lease_deadline_ms);
@@ -2284,9 +2353,9 @@ int idcell_node_write(idcell_node_t *n, uint16_t index, uint8_t sub,
     return idcell_node_write_ex(n, index, sub, value, owner_token, intent, &options);
 }
 
-int idcell_node_write_ex(idcell_node_t *n, uint16_t index, uint8_t sub,
-                         double value, uint32_t owner_token, const char *intent,
-                         const idcell_write_options_t *options)
+static int send_operation(idcell_node_t *n, uint16_t index, uint8_t sub,
+                          double value, uint32_t owner_token, const char *intent,
+                          const idcell_write_options_t *options, uint8_t type)
 {
     idcell_peer_t *p = NULL;
     idcell_contract_point_t *cp;
@@ -2298,15 +2367,19 @@ int idcell_node_write_ex(idcell_node_t *n, uint16_t index, uint8_t sub,
     if (!n || !options) return IDCELL_E_NODEV;
     if (n->asleep) return node_sleep_error(n);
     if (!intent || !*intent || owner_token == 0) return IDCELL_E_PERM;
-    if (!isfinite(value)) return IDCELL_E_RANGE;
+    if (!isfinite(value) || (type == IDCELL_FT_CMD && strlen(intent) >= 64)) return IDCELL_E_RANGE;
     if (!options->command_id || !options->valid_for_ms ||
         options->valid_for_ms > IDCELL_MAX_VALID_FOR_MS) return IDCELL_E_LEASE;
     for (i = 0; i < IDCELL_MAX_PEERS; i++) {
         idcell_peer_t *cand = &n->peers[i];
         if (!cand->used || !cand->has_contract) continue;
         any = 1;
-        if (time_reached(n->now_ms, cand->lease_deadline_ms)) return IDCELL_E_LEASE;
-        if (cand->owner_token == owner_token) { p = cand; break; }
+        /* 过期后活动令牌会清零，仍可通过原契约识别该请求。 */
+        if (cand->owner_token == owner_token ||
+            (!cand->owner_token && cand->contract.owner_token == owner_token)) {
+            p = cand;
+            break;
+        }
     }
     if (!p) return any ? IDCELL_E_PERM : IDCELL_E_NODEV;
     if (!peer_lease_valid(n, p)) return IDCELL_E_LEASE;
@@ -2315,6 +2388,14 @@ int idcell_node_write_ex(idcell_node_t *n, uint16_t index, uint8_t sub,
     if (p->contract.perm < IDCELL_PERM_P2 || cp->perm < IDCELL_PERM_P2)
         return IDCELL_E_PERM;
 
+    for (i = 0; i < p->cap_count; ++i) {
+        const idcell_cap_store_t *c = &p->caps[i];
+        if (c->index != index || c->sub != sub) continue;
+        if (c->kind != (type == IDCELL_FT_CMD ? IDCELL_KIND_COMMAND : IDCELL_KIND_STATE))
+            return IDCELL_E_PERM;
+        break;
+    }
+    if (p->write_pending && (type == IDCELL_FT_CMD || p->is_command)) return IDCELL_E_STATE;
     put_value_tlv(payload, sizeof(payload), &pos, index, sub, value,
                   (idcell_dtype_t)cp->dtype, cp->scale_exp);
     {
@@ -2324,13 +2405,24 @@ int idcell_node_write_ex(idcell_node_t *n, uint16_t index, uint8_t sub,
     }
     put_u16_tlv(payload, sizeof(payload), &pos, IDCELL_TLV_SCHEMA_REF, cp->schema_ref);
     put_write_context(payload, sizeof(payload), &pos, &p->contract);
+    if (type == IDCELL_FT_CMD) {
+        uint8_t b[2];
+        idcell_put_u16(b, index);
+        idcell_tlv_put(payload, sizeof(payload), &pos, index, sub, IDCELL_TLV_INDEX, b, 2);
+    }
     put_u64_tlv(payload, sizeof(payload), &pos, IDCELL_TLV_COMMAND_ID, options->command_id);
     put_u32_tlv(payload, sizeof(payload), &pos, IDCELL_TLV_VALID_FOR, options->valid_for_ms);
     put_u32_tlv(payload, sizeof(payload), &pos, IDCELL_TLV_OWNER, owner_token);
     put_str_tlv(payload, sizeof(payload), &pos, IDCELL_TLV_INTENT, intent);
 
     txn = ++p->txn;
+    int rc = node_send(n, type, &p->did, 0, txn, payload, pos);
+    if (rc != IDCELL_OK) return rc;
+    if (options->command_id > n->command_counter) n->command_counter = options->command_id;
     p->write_pending = 1;
+    p->is_command = type == IDCELL_FT_CMD;
+    p->command_acked = 0;
+    p->command_timeout_ms = n->now_ms + options->valid_for_ms + n->cfg.lease_ttl_ms;
     p->write_txn = txn;
     p->write_index = index;
     p->write_sub = sub;
@@ -2342,8 +2434,32 @@ int idcell_node_write_ex(idcell_node_t *n, uint16_t index, uint8_t sub,
     p->write_authority = p->contract.authority_id;
     p->write_authority_epoch = p->contract.authority_epoch;
     p->write_member_epoch = p->contract.member_epoch;
-    node_send(n, IDCELL_FT_WRITE, &p->did, 0, txn, payload, pos);
     return IDCELL_OK;
+}
+
+int idcell_node_write_ex(idcell_node_t *n, uint16_t index, uint8_t sub,
+                         double value, uint32_t owner_token, const char *intent,
+                         const idcell_write_options_t *options)
+{
+    return send_operation(n, index, sub, value, owner_token, intent, options, IDCELL_FT_WRITE);
+}
+
+int idcell_node_command(idcell_node_t *n, uint16_t index, uint8_t sub,
+                        double arg, uint32_t owner_token, const char *intent,
+                        const idcell_write_options_t *options)
+{
+    return send_operation(n, index, sub, arg, owner_token, intent, options, IDCELL_FT_CMD);
+}
+
+static void request_sample(idcell_node_t *n, idcell_peer_t *p, const idcell_pt_t *pt,
+                           const idcell_contract_point_t *cp)
+{
+    uint8_t payload[256];
+    uint16_t pos = 0;
+    idcell_tlv_put(payload, sizeof(payload), &pos, pt->cap_index, pt->sub, IDCELL_TLV_VALUE, NULL, 0);
+    put_u16_tlv(payload, sizeof(payload), &pos, IDCELL_TLV_SCHEMA_REF, cp->schema_ref);
+    put_write_context(payload, sizeof(payload), &pos, &p->contract);
+    node_send(n, IDCELL_FT_READ, &p->did, 0, ++p->txn, payload, pos);
 }
 
 int idcell_node_read(idcell_node_t *n, const idcell_did_t *peer,
@@ -2363,19 +2479,12 @@ int idcell_node_read(idcell_node_t *n, const idcell_did_t *peer,
         if (p->contract.perm < cp->perm) return IDCELL_E_PERM;
         for (k = 0; k < p->pt_count; k++) {
             if (p->pts[k].cap_index != index || p->pts[k].sub != sub) continue;
-            if (p->pts[k].value_valid) {
+            if (p->pts[k].value_valid && (!p->pts[k].ttl_ms ||
+                (uint32_t)(n->ts_us / 1000) - p->pts[k].received_ms <= p->pts[k].ttl_ms)) {
                 *value = p->pts[k].last_value;
                 return IDCELL_OK;
             }
-            {
-                uint8_t payload[256];
-                uint16_t pos = 0;
-                idcell_tlv_put(payload, sizeof(payload), &pos, index, sub,
-                               IDCELL_TLV_VALUE, NULL, 0);
-                put_u16_tlv(payload, sizeof(payload), &pos, IDCELL_TLV_SCHEMA_REF, cp->schema_ref);
-                put_write_context(payload, sizeof(payload), &pos, &p->contract);
-                node_send(n, IDCELL_FT_READ, &p->did, 0, ++p->txn, payload, pos);
-            }
+            request_sample(n, p, &p->pts[k], cp);
             return IDCELL_E_NODEV;
         }
         return IDCELL_E_NODEV;
@@ -2457,7 +2566,7 @@ int64_t idcell_clock_map_ns(const idcell_clock_measure_t *m, uint64_t counter)
 
 static uint64_t write_payload_fingerprint(const idcell_frame_t *f)
 {
-    uint64_t h = 0xCBF29CE484222325ULL;
+    uint64_t h = 0xCBF29CE484222325ULL ^ f->type;
     uint16_t i;
     for (i = 0; i < f->payload_len; i++) {
         h ^= f->payload[i];
@@ -2486,7 +2595,7 @@ static int completed_has_space(const idcell_node_t *n)
     return 0;
 }
 
-static int remember_completed(idcell_node_t *n, const idcell_did_t *peer,
+static idcell_command_done_t *remember_completed(idcell_node_t *n, const idcell_did_t *peer,
                               uint32_t binding, uint64_t session, uint64_t command,
                               uint64_t fingerprint)
 {
@@ -2500,7 +2609,7 @@ static int remember_completed(idcell_node_t *n, const idcell_did_t *peer,
     d->used = 1; d->peer = *peer; d->binding_id = binding;
     d->session_id = session; d->command_id = command;
     d->fingerprint = fingerprint; d->age = ++n->command_age;
-    return 1;
+    return d;
 }
 
 static void send_write_done(idcell_node_t *n, const idcell_peer_t *p,
@@ -2519,7 +2628,53 @@ static void send_write_done(idcell_node_t *n, const idcell_peer_t *p,
     node_send(n, IDCELL_FT_DONE, dst, 0, txn, payload, pos);
 }
 
-/* 提供方 WRITE：收帧先入有界队列，执行前再次检查本地期限和 active grant。 */
+/* CMD 的回执携带原操作的完整上下文。执行过程中其他收帧会覆盖 p->rx_*。 */
+static int command_receipt(idcell_node_t *n, const idcell_peer_t *p, uint16_t txn,
+                           const idcell_command_done_t *entry, uint8_t type)
+{
+    uint8_t payload[256];
+    uint16_t pos = 0;
+    put_write_context(payload, sizeof(payload), &pos, &p->contract);
+    uint8_t b[2];
+    idcell_put_u16(b, entry->index);
+    idcell_tlv_put(payload, sizeof(payload), &pos, entry->index, entry->sub, IDCELL_TLV_INDEX, b, 2);
+    put_u64_tlv(payload, sizeof(payload), &pos, IDCELL_TLV_COMMAND_ID, entry->command_id);
+    put_u8_tlv(payload, sizeof(payload), &pos, IDCELL_TLV_RESULT, entry->result);
+    if (entry->result != IDCELL_OK)
+        put_str_tlv(payload, sizeof(payload), &pos, IDCELL_EF_REASON, entry->reason);
+    return node_send(n, type, &entry->peer, 0, txn, payload, pos);
+}
+
+static void advance_command(idcell_node_t *n)
+{
+    idcell_command_job_t *j = &n->job;
+    idcell_command_done_t *d = j->entry;
+    if (!d) return;
+    idcell_peer_t *p = peer_get_or_add(n, &d->peer);
+    int same = p && p->has_contract && p->contract.binding_id == d->binding_id &&
+        p->contract.session_id == d->session_id && p->contract.grant_epoch == j->grant &&
+        p->contract.authority_id == j->authority && p->contract.authority_epoch == j->authority_epoch &&
+        p->contract.member_epoch == j->member && p->contract.owner_token == j->owner;
+    int rc = IDCELL_E_LEASE;
+    d->reason[0] = 0;
+    if (same && peer_lease_valid(n, p) && !time_reached(n->now_ms, j->deadline_ms) &&
+        grant_validate(n, p, &d->peer, d->session_id, j->grant, j->owner,
+                       j->authority, j->authority_epoch, j->member) == IDCELL_OK) {
+        rc = n->command_fn(n->command_ud, j->index, j->sub, d->command_id, j->arg,
+                           j->intent, j->first, n->now_ms - j->started_ms,
+                           d->reason, sizeof(d->reason));
+        j->first = 0;
+        if (rc == IDCELL_CMD_PENDING) return;
+    }
+    d->result = (unsigned)rc <= IDCELL_E_STATE ? (uint8_t)rc : IDCELL_E_UNSAFE;
+    d->reason[sizeof(d->reason) - 1] = 0;
+    if (d->result && !d->reason[0])
+        snprintf(d->reason, sizeof(d->reason), "%s", idcell_err_name((idcell_err_t)d->result));
+    j->entry = NULL;
+    if (same) command_receipt(n, p, j->txn, d, IDCELL_FT_DONE);
+}
+
+/* WRITE 和 CMD 共用授权、队列、有效期及幂等键，执行回调相互独立。 */
 static void node_write_process(idcell_node_t *n, const idcell_frame_t *f,
                                uint32_t first_rx_ms, uint32_t command_deadline,
                                int allow_queue)
@@ -2541,20 +2696,35 @@ static void node_write_process(idcell_node_t *n, const idcell_frame_t *f,
     uint16_t idx = 0;
     uint8_t sub = 0;
     int i, found = 0;
+    int is_cmd = f->type == IDCELL_FT_CMD;
+    int have_index = 0, invalid = 0;
+    uint16_t point = 0;
+    uint8_t point_sub = 0;
+    const char *operation = is_cmd ? "CMD" : "WRITE";
 
     if (!p) return;
     p->last_rx_ms = n->now_ms;
     intent[0] = '\0';
     while ((rc = idcell_tlv_next(f->payload, f->payload_len, &pos, &t)) == 0) {
         switch (t.type) {
-        case IDCELL_TLV_VALUE: value_copy = t; value_tlv = &value_copy; idx = t.idx; sub = t.sub; break;
+        case IDCELL_TLV_INDEX:
+            if (have_index || t.len != 2 || tlv_u16(&t, 0) != t.idx) invalid = 1;
+            point = t.idx; point_sub = t.sub; have_index = 1;
+            break;
+        case IDCELL_TLV_VALUE:
+            if (value_tlv) invalid = 1;
+            value_copy = t; value_tlv = &value_copy; idx = t.idx; sub = t.sub;
+            break;
         case IDCELL_TLV_F64: attempted = tlv_f64(&t, 0.0); have_attempted = 1; break;
         case IDCELL_TLV_OWNER: owner = tlv_u32(&t, 0); have_owner = 1; break;
         case IDCELL_TLV_INTENT: tlv_str(&t, intent, sizeof(intent)); break;
         case IDCELL_TLV_BIND_ID: binding = tlv_u32(&t, 0); break;
         case IDCELL_TLV_SESSION_ID: session = tlv_u64(&t, 0); break;
         case IDCELL_TLV_GRANT_EPOCH: grant = tlv_u64(&t, 0); break;
-        case IDCELL_TLV_COMMAND_ID: command = tlv_u64(&t, 0); have_command = 1; break;
+        case IDCELL_TLV_COMMAND_ID:
+            if (have_command || t.len != 8) return;
+            command = tlv_u64(&t, 0); have_command = 1;
+            break;
         case IDCELL_TLV_VALID_FOR: valid_for = tlv_u32(&t, 0); have_valid_for = 1; break;
         case IDCELL_TLV_AUTHORITY_ID: authority = tlv_u64(&t, 0); break;
         case IDCELL_TLV_AUTHORITY_EPOCH: authority_epoch = tlv_u64(&t, 0); break;
@@ -2564,6 +2734,9 @@ static void node_write_process(idcell_node_t *n, const idcell_frame_t *f,
         default: break;
         }
     }
+    p->rx_is_cmd = (uint8_t)is_cmd;
+    p->rx_cmd_index = idx;
+    p->rx_cmd_sub = sub;
     p->rx_command_id = command;
     p->rx_binding = binding;
     p->rx_session = session;
@@ -2572,53 +2745,53 @@ static void node_write_process(idcell_node_t *n, const idcell_frame_t *f,
     p->rx_authority_epoch = authority_epoch;
     p->rx_member_epoch = member;
     p->rx_txn = f->txn;
-    if (rc < 0 || !value_tlv) {
-        node_send_error(n, &f->src, f->txn, IDCELL_E_UNSAFE, "WRITE", -1, -1, "写入值或 TLV 结构无效");
+    if (rc < 0 || !value_tlv || (is_cmd && (invalid || !have_index || point != idx || point_sub != sub))) {
+        node_send_error(n, &f->src, f->txn, IDCELL_E_UNSAFE, operation, -1, -1, "写入值或 TLV 结构无效");
         return;
     }
     if (!p->has_contract || binding != p->contract.binding_id) {
-        node_send_error(n, &f->src, f->txn, IDCELL_E_NODEV, "WRITE", -1, -1, "binding_id 无 active 契约");
+        node_send_error(n, &f->src, f->txn, IDCELL_E_NODEV, operation, -1, -1, "binding_id 无 active 契约");
         return;
     }
     if (session != p->contract.session_id || grant != p->contract.grant_epoch ||
         authority != p->contract.authority_id || authority_epoch != p->contract.authority_epoch ||
         member != p->contract.member_epoch) {
-        node_send_error(n, &f->src, f->txn, IDCELL_E_LEASE, "WRITE", -1, -1,
+        node_send_error(n, &f->src, f->txn, IDCELL_E_LEASE, operation, -1, -1,
                         "旧 session/grant/authority/member epoch");
         return;
     }
     if (!have_owner || !owner || owner != p->contract.owner_token) {
-        node_send_error(n, &f->src, f->txn, IDCELL_E_PERM, "WRITE",
+        node_send_error(n, &f->src, f->txn, IDCELL_E_PERM, operation,
                         IDCELL_PERM_P2, p->contract.perm, "旧 owner_token 或令牌缺失");
         return;
     }
     if (!have_command || !command || !have_valid_for || !intent[0]) {
-        node_send_error(n, &f->src, f->txn, IDCELL_E_PERM, "WRITE", -1, -1,
+        node_send_error(n, &f->src, f->txn, IDCELL_E_PERM, operation, -1, -1,
                         "缺少 command_id/valid_for_ms/意图");
         return;
     }
     if (grant_validate(n, p, &f->src, session, grant, owner, authority,
                        authority_epoch, member) != IDCELL_OK) {
-        node_send_error(n, &f->src, f->txn, IDCELL_E_LEASE, "WRITE", -1, -1,
+        node_send_error(n, &f->src, f->txn, IDCELL_E_LEASE, operation, -1, -1,
                         "执行器 active grant 不匹配或已过期");
         return;
     }
     cp = contract_point(p, idx, sub);
     if (!cp) {
-        node_send_error(n, &f->src, f->txn, IDCELL_E_NODEV, "WRITE", -1, -1,
+        node_send_error(n, &f->src, f->txn, IDCELL_E_NODEV, operation, -1, -1,
                         "能力点不在 active cap_list");
         return;
     }
     if ((schema_ref && schema_ref != cp->schema_ref) ||
         (schema_id && schema_id != cp->schema_id) ||
         decode_value(value_tlv, (idcell_dtype_t)cp->dtype, cp->scale_exp, &value) != IDCELL_OK) {
-        node_send_error(n, &f->src, f->txn, IDCELL_E_UNSAFE, "WRITE", -1, -1,
+        node_send_error(n, &f->src, f->txn, IDCELL_E_UNSAFE, operation, -1, -1,
                         "schema 引用或值布局与契约不匹配");
         return;
     }
     if (!have_attempted) attempted = value;
     if (!isfinite(value) || !isfinite(attempted)) {
-        node_send_error(n, &f->src, f->txn, IDCELL_E_RANGE, "WRITE", -1, -1,
+        node_send_error(n, &f->src, f->txn, IDCELL_E_RANGE, operation, -1, -1,
                         "NaN/Inf 在入队和执行前均拒绝");
         return;
     }
@@ -2626,25 +2799,32 @@ static void node_write_process(idcell_node_t *n, const idcell_frame_t *f,
     done = find_completed(n, &f->src, binding, session, command);
     if (done) {
         if (done->fingerprint != fingerprint) {
-            node_send_error(n, &f->src, f->txn, IDCELL_E_IDCONFLICT, "WRITE", -1, -1,
+            node_send_error(n, &f->src, f->txn, IDCELL_E_IDCONFLICT, operation, -1, -1,
                             "同一命令键对应不同 payload");
             return;
         }
-        send_write_done(n, p, &f->src, f->txn, command);
+        if (is_cmd) {
+            if (done == n->job.entry) {
+                n->job.txn = f->txn;
+                command_receipt(n, p, f->txn, done, IDCELL_FT_ACK);
+            } else {
+                command_receipt(n, p, f->txn, done, IDCELL_FT_DONE);
+            }
+        } else send_write_done(n, p, &f->src, f->txn, command);
         return;
     }
     if (allow_queue) command_deadline = n->now_ms + valid_for;
     if (!valid_for || valid_for > IDCELL_MAX_VALID_FOR_MS ||
         time_reached(n->now_ms, command_deadline) ||
         (!(allow_queue && n->asleep && p->suspended && !p->offline) && !peer_lease_valid(n, p))) {
-        node_send_error(n, &f->src, f->txn, IDCELL_E_LEASE, "WRITE", -1, -1,
+        node_send_error(n, &f->src, f->txn, IDCELL_E_LEASE, operation, -1, -1,
                         "命令或本地租约已过期");
         return;
     }
     if (allow_queue) {
         idcell_queued_write_t *q;
         if (n->write_queue_count >= IDCELL_WRITE_QUEUE) {
-            node_send_error(n, &f->src, f->txn, IDCELL_E_LEASE, "WRITE", -1, -1,
+            node_send_error(n, &f->src, f->txn, IDCELL_E_LEASE, operation, -1, -1,
                             "写命令队列已满，fail-closed");
             return;
         }
@@ -2660,7 +2840,10 @@ static void node_write_process(idcell_node_t *n, const idcell_frame_t *f,
     for (i = 0; i < n->cap_count; i++) {
         if (n->caps[i].index != idx || n->caps[i].sub != sub) continue;
         found = 1;
-        if (!(n->caps[i].dir & IDCELL_DIR_WRITE) || p->contract.perm < n->caps[i].perm ||
+        if (n->caps[i].kind != (is_cmd ? IDCELL_KIND_COMMAND : IDCELL_KIND_STATE) ||
+            !(n->caps[i].dir & IDCELL_DIR_WRITE) ||
+            (is_cmd && (p->contract.perm < IDCELL_PERM_P2 || cp->perm < IDCELL_PERM_P2)) ||
+            p->contract.perm < n->caps[i].perm ||
             cp->perm < n->caps[i].perm) {
             node_send_error(n, &f->src, f->txn, IDCELL_E_PERM, n->caps[i].label,
                             n->caps[i].perm, p->contract.perm, "能力点不可写或权限不足");
@@ -2674,18 +2857,45 @@ static void node_write_process(idcell_node_t *n, const idcell_frame_t *f,
         break;
     }
     if (!found) {
-        node_send_error(n, &f->src, f->txn, IDCELL_E_NODEV, "WRITE", -1, -1, "能力点不存在");
+        node_send_error(n, &f->src, f->txn, IDCELL_E_NODEV, operation, -1, -1, "能力点不存在");
         return;
     }
     if (!completed_has_space(n)) {
-        node_send_error(n, &f->src, f->txn, IDCELL_E_LEASE, "WRITE", -1, -1,
+        node_send_error(n, &f->src, f->txn, IDCELL_E_LEASE, operation, -1, -1,
                         "完成缓存已满，fail-closed 拒绝新命令");
         return;
     }
-    if (n->set_fn) {
+    if (is_cmd) {
+        idcell_command_job_t *j = &n->job;
+        if (!n->command_fn || j->entry) {
+            node_send_error(n, &f->src, f->txn, j->entry ? IDCELL_E_STATE : IDCELL_E_NODEV,
+                            "CMD", -1, -1, j->entry ? "执行器忙" : "未安装命令处理函数");
+            return;
+        }
+        memset(j, 0, sizeof(*j));
+        j->entry = remember_completed(n, &f->src, binding, session, command, fingerprint);
+        j->entry->index = idx;
+        j->entry->sub = sub;
+        j->txn = f->txn; j->index = idx; j->sub = sub; j->arg = value;
+        j->owner = owner; j->grant = grant; j->authority = authority;
+        j->authority_epoch = authority_epoch; j->member = member;
+        j->first = 1; j->started_ms = n->now_ms; j->deadline_ms = command_deadline;
+        snprintf(j->intent, sizeof(j->intent), "%s", intent);
+        if (command_receipt(n, p, f->txn, j->entry, IDCELL_FT_ACK) != IDCELL_OK) {
+            j->entry->used = 0;
+            j->entry = NULL;
+        }
+        return;
+    }
+    if (!n->set_fn) {
+        node_send_error(n, &f->src, f->txn, IDCELL_E_NODEV, operation, -1, -1,
+                        "提供方未安装写入回调");
+        return;
+    }
+    {
         int r = n->set_fn(n->set_ud, idx, sub, value, intent, owner);
         if (r != IDCELL_OK) {
-            node_send_error(n, &f->src, f->txn, (idcell_err_t)r, "WRITE", -1, -1,
+            node_send_error(n, &f->src, f->txn, (idcell_err_t)r, operation, -1, -1,
                             "提供方拒绝了写入");
             return;
         }
@@ -2807,15 +3017,26 @@ static void node_on_read(idcell_node_t *n, const idcell_frame_t *f)
         uint8_t payload[256];
         uint16_t opos = 0;
         if (n->caps[i].index != idx || n->caps[i].sub != sub) continue;
-        if (!(n->caps[i].dir & IDCELL_DIR_READ) || p->contract.perm < n->caps[i].perm ||
+        if (n->caps[i].kind != IDCELL_KIND_STATE || !(n->caps[i].dir & IDCELL_DIR_READ) ||
+            p->contract.perm < n->caps[i].perm ||
             cp->perm < n->caps[i].perm) {
             node_send_error(n, &f->src, f->txn, IDCELL_E_PERM, n->caps[i].label,
                             n->caps[i].perm, p->contract.perm, "能力点不可读或权限不足");
             return;
         }
-        if (n->value_fn && n->value_fn(n->value_ud, idx, sub, &v, &ts, &prov) != IDCELL_OK) {
+        if (!n->value_fn || n->value_fn(n->value_ud, idx, sub, &v, &ts, &prov) != IDCELL_OK) {
             node_send_error(n, &f->src, f->txn, IDCELL_E_NODEV, "READ", -1, -1, "取值失败");
             return;
+        }
+        if (strcmp(n->caps[i].unit, cp->unit) != 0) {
+            double converted;
+            idcell_conv_t cls;
+            if (idcell_qty_convert(n->caps[i].qty, n->caps[i].unit, n->caps[i].qty,
+                                   cp->unit, v, &converted, &cls) != IDCELL_OK) {
+                node_send_error(n, &f->src, f->txn, IDCELL_E_UNIT, "READ", -1, -1, "单位换算失败");
+                return;
+            }
+            v = converted;
         }
         put_value_tlv(payload, sizeof(payload), &opos, idx, sub, v,
                       (idcell_dtype_t)cp->dtype, cp->scale_exp);
@@ -2825,7 +3046,7 @@ static void node_on_read(idcell_node_t *n, const idcell_frame_t *f)
         put_u8_tlv(payload, sizeof(payload), &opos, IDCELL_TLV_QUALITY,
                    (uint8_t)(n->quality_fn ? n->quality_fn(n->quality_ud, idx, sub)
                                            : IDCELL_QUALITY_GOOD));
-        node_send(n, IDCELL_FT_READ, &f->src, 0, f->txn, payload, opos);
+        node_send_sample(n, IDCELL_FT_READ, &f->src, f->txn, payload, opos, ts);
         return;
     }
     node_send_error(n, &f->src, f->txn, IDCELL_E_NODEV, "READ", -1, -1, "能力点不存在");
@@ -2835,8 +3056,6 @@ static void node_on_read(idcell_node_t *n, const idcell_frame_t *f)
 static void node_publish(idcell_node_t *n, uint32_t now)
 {
     int i, p;
-
-    if (!n->value_fn) return;
 
     for (p = 0; p < IDCELL_MAX_PEERS; p++) {
         idcell_peer_t *peer = &n->peers[p];
@@ -2853,14 +3072,32 @@ static void node_publish(idcell_node_t *n, uint32_t now)
             uint8_t payload[256];
             uint16_t opos = 0;
 
-            if (pt->my_cap_idx == 0xFFFF || pt->my_cap_idx >= n->cap_count) continue;
+            if (!pt->t_pub_ms || (pt->last_pub_ms && now - pt->last_pub_ms < pt->t_pub_ms))
+                continue;
+            if (pt->my_cap_idx == 0xFFFF) {
+                for (int j = 0; j < peer->cap_count; ++j) {
+                    const idcell_cap_store_t *remote = &peer->caps[j];
+                    if (remote->index != pt->cap_index || remote->sub != pt->sub) continue;
+                    if (remote->kind == IDCELL_KIND_STATE && (remote->dir & IDCELL_DIR_READ) &&
+                        remote->trigger != IDCELL_TRIG_EDGE &&
+                        remote->hold_semantics != 2 && peer->contract.perm >= cp->perm) {
+                        request_sample(n, peer, pt, cp);
+                        pt->last_pub_ms = now;
+                    }
+                    break;
+                }
+                continue;
+            }
+            if (!n->value_fn || pt->my_cap_idx >= n->cap_count ||
+                n->caps[pt->my_cap_idx].kind == IDCELL_KIND_COMMAND ||
+                (n->caps[pt->my_cap_idx].kind == IDCELL_KIND_STATE &&
+                 n->caps[pt->my_cap_idx].trigger == IDCELL_TRIG_LEVEL) ||
+                n->caps[pt->my_cap_idx].hold_semantics == 2) continue;
             if (!(n->caps[pt->my_cap_idx].dir & IDCELL_DIR_READ) ||
                 peer->contract.perm < n->caps[pt->my_cap_idx].perm ||
                 cp->perm < n->caps[pt->my_cap_idx].perm) continue;
             if (!pt->subscribed) continue;
-            if (!pt->t_pub_ms) continue;
-            /* 每个能力点按自己的 T_pub 计时 */
-            if (pt->last_pub_ms && now < pt->last_pub_ms + pt->t_pub_ms) continue;
+            pt->last_pub_ms = now;
 
             /*
              * 回调给用户的是「能力点索引」，不是内部数组下标——
@@ -2869,11 +3106,8 @@ static void node_publish(idcell_node_t *n, uint32_t now)
             if (n->value_fn(n->value_ud, pt->cap_index, pt->sub, &v, &ts, &prov) != IDCELL_OK)
                 continue;
 
-            /* 红线二：值未更新就不发，绝不重复旧值伪装刷新 */
-            if (n->pub_valid[pt->my_cap_idx] && n->last_pub_ts[pt->my_cap_idx] == ts)
-                continue;
-            n->last_pub_ts[pt->my_cap_idx] = ts;
-            n->pub_valid[pt->my_cap_idx] = 1;
+            if (pt->sample_seen && (ts <= pt->last_ts_us || v == pt->last_value)) continue;
+            double original = v;
 
             /* 单位转换：发送方负责转换（§09.2 转换方向）
              * v0.8：走量种优先路径，量种不同不得换算（FR-081） */
@@ -2896,7 +3130,11 @@ static void node_publish(idcell_node_t *n, uint32_t now)
                        (uint8_t)(n->quality_fn
                                  ? n->quality_fn(n->quality_ud, pt->cap_index, pt->sub)
                                  : IDCELL_QUALITY_GOOD));
-            node_send(n, IDCELL_FT_EVENT, &peer->did, 0, 0, payload, opos);
+            if (node_send_sample(n, IDCELL_FT_EVENT, &peer->did, 0, payload, opos, ts) != IDCELL_OK)
+                continue;
+            pt->sample_seen = 1;
+            pt->last_value = original;
+            pt->last_ts_us = ts;
 
             pt->last_pub_ms = now;
             peer->last_pub_ms = now;
@@ -2939,6 +3177,8 @@ static void node_drive_match(idcell_node_t *n, uint32_t now)
         uint16_t txn;
 
         if (!p->used) continue;
+        /* Tagged demands need the verified public descriptor before MATCH. */
+        if (has_purpose_requirements(n) && !p->cap_count) continue;
         if (p->has_contract && p->stage == IDCELL_STAGE_RUNNING) continue;
         /*
          * 只推进「我方是需求方」的对端。
@@ -2998,6 +3238,7 @@ static void node_drive_negotiate(idcell_node_t *n, uint32_t now)
             /* T_want：需求方自己声明的期望周期 */
             uint32_t want = p->pending_pts[k].t_want_ms;
             if (!want) want = p->pending_pts[k].t_prod_ms;
+            if (want < n->profile.t_link_min_ms) want = n->profile.t_link_min_ms;
             put_u32_tlv(payload, sizeof(payload), &pos, IDCELL_TLV_TPUB, want);
             put_u32_tlv(payload, sizeof(payload), &pos, IDCELL_TLV_STALE,
                         p->pending_pts[k].ttl_ms ? p->pending_pts[k].ttl_ms : n->cfg.lease_ttl_ms);
@@ -3310,7 +3551,7 @@ static void node_on_offline(idcell_node_t *n, const idcell_frame_t *f)
     p->offline = 1;
     p->suspended = 1;
     p->owner_token = 0;
-    p->write_pending = 0;
+    if (!p->is_command) p->write_pending = 0;
     p->stage = IDCELL_STAGE_DESCRIBE;
     p->peer_stage = IDCELL_STAGE_IDLE;
     if (p->has_contract) {
@@ -3362,7 +3603,8 @@ static void node_on_runtime_value(idcell_node_t *n, const idcell_frame_t *f,
     uint64_t session = 0, grant = 0, schema_id = 0;
     idcell_tlv_t t;
     idcell_prov_t prov = IDCELL_PROV_MEASURED;
-    idcell_quality_t quality = IDCELL_QUALITY_GOOD;
+    int quality_seen = 0;
+    idcell_quality_t quality = IDCELL_QUALITY_UNCERTAIN;
     double value;
     int rc, i;
 
@@ -3372,7 +3614,10 @@ static void node_on_runtime_value(idcell_node_t *n, const idcell_frame_t *f,
         case IDCELL_TLV_VALUE: value_copy = t; value_tlv = &value_copy; idx = t.idx; sub = t.sub; break;
         case IDCELL_TLV_CLOCK: clock_copy = t; clock_tlv = &clock_copy; break;
         case IDCELL_TLV_PROV: prov = (idcell_prov_t)tlv_u8(&t, 0); break;
-        case IDCELL_TLV_QUALITY: quality = (idcell_quality_t)tlv_u8(&t, 0); break;
+        case IDCELL_TLV_QUALITY:
+            quality = !quality_seen++ && t.len == 1 && t.val[0] <= IDCELL_QUALITY_BAD
+                    ? (idcell_quality_t)t.val[0] : IDCELL_QUALITY_UNCERTAIN;
+            break;
         case IDCELL_TLV_BIND_ID: binding = tlv_u32(&t, 0); break;
         case IDCELL_TLV_SESSION_ID: session = tlv_u64(&t, 0); break;
         case IDCELL_TLV_GRANT_EPOCH: grant = tlv_u64(&t, 0); break;
@@ -3431,10 +3676,17 @@ static void node_on_runtime_value(idcell_node_t *n, const idcell_frame_t *f,
     for (i = 0; i < p->pt_count; i++) {
         if (p->pts[i].cap_index == idx && p->pts[i].sub == sub) { pt = &p->pts[i]; break; }
     }
-    if (!pt) return;
+    if (!pt || pt->my_cap_idx != 0xFFFF) return;
+    if (pt->sample_seen && f->ts_us <= pt->last_ts_us) {
+        if (quality != IDCELL_QUALITY_GOOD) pt->value_valid = 0;
+        return;
+    }
+    pt->sample_seen = 1;
+    pt->received_ms = (uint32_t)(n->ts_us / 1000);
     pt->last_value = value;
     pt->last_ts_us = f->ts_us;
-    pt->value_valid = 1;
+    /* The scalar cache cannot communicate degraded quality. */
+    pt->value_valid = quality == IDCELL_QUALITY_GOOD;
     if (n->data_fn)
         n->data_fn(n->data_ud, &f->src, idx, sub, value, f->ts_us, prov, quality);
 }
@@ -3453,6 +3705,8 @@ static int reject_unknown_critical(const idcell_frame_t *f)
 typedef struct {
     uint32_t binding;
     uint64_t session, grant, authority, authority_epoch, member, command;
+    uint16_t index;
+    uint8_t sub, has_index, has_command, invalid;
 } write_receipt_ctx_t;
 
 static void receipt_ctx_tlv(write_receipt_ctx_t *ctx, const idcell_tlv_t *t)
@@ -3463,18 +3717,42 @@ static void receipt_ctx_tlv(write_receipt_ctx_t *ctx, const idcell_tlv_t *t)
     else if (t->type == IDCELL_TLV_AUTHORITY_ID) ctx->authority = tlv_u64(t, 0);
     else if (t->type == IDCELL_TLV_AUTHORITY_EPOCH) ctx->authority_epoch = tlv_u64(t, 0);
     else if (t->type == IDCELL_TLV_MEMBER_EPOCH) ctx->member = tlv_u64(t, 0);
-    else if (t->type == IDCELL_TLV_COMMAND_ID) ctx->command = tlv_u64(t, 0);
+    else if (t->type == IDCELL_TLV_COMMAND_ID) {
+        if (ctx->has_command || t->len != 8) ctx->invalid = 1;
+        ctx->command = tlv_u64(t, 0);
+        ctx->has_command = 1;
+    } else if (t->type == IDCELL_TLV_INDEX) {
+        if (ctx->has_index || t->len != 2 || tlv_u16(t, 0) != t->idx) ctx->invalid = 1;
+        ctx->index = t->idx;
+        ctx->sub = t->sub;
+        ctx->has_index = 1;
+    }
 }
 
 static int receipt_matches(const idcell_peer_t *p, const idcell_frame_t *f,
                            const write_receipt_ctx_t *ctx)
 {
-    return p && p->write_pending && p->write_txn == f->txn && ctx->command &&
+    return p && p->write_pending && p->write_txn == f->txn && ctx->command && !ctx->invalid &&
+           (!p->is_command || (ctx->has_index && ctx->index == p->write_index && ctx->sub == p->write_sub)) &&
            ctx->command == p->write_command_id && ctx->binding == p->write_binding &&
            ctx->session == p->write_session && ctx->grant == p->write_grant &&
            ctx->authority == p->write_authority &&
            ctx->authority_epoch == p->write_authority_epoch &&
            ctx->member == p->write_member_epoch;
+}
+
+static void command_notify(idcell_node_t *n, idcell_peer_t *p, idcell_command_phase_t phase,
+                           idcell_err_t result, const char *reason)
+{
+    if (phase == IDCELL_CMD_ACCEPTED) {
+        if (p->command_acked) return;
+        p->command_acked = 1;
+    } else {
+        p->write_pending = 0;
+    }
+    if (n->command_result_fn)
+        n->command_result_fn(n->command_result_ud, &p->did, p->write_index, p->write_sub,
+                             p->write_command_id, phase, result, reason);
 }
 
 static void node_handle_frame(idcell_node_t *n, const idcell_frame_t *f)
@@ -3490,7 +3768,7 @@ static void node_handle_frame(idcell_node_t *n, const idcell_frame_t *f)
     if ((f->type == IDCELL_FT_BIND || f->type == IDCELL_FT_NEGOTIATE ||
          f->type == IDCELL_FT_RENEGOTIATE ||
          f->type == IDCELL_FT_READ || f->type == IDCELL_FT_WRITE ||
-         f->type == IDCELL_FT_EVENT) && reject_unknown_critical(f)) {
+         f->type == IDCELL_FT_CMD || f->type == IDCELL_FT_EVENT) && reject_unknown_critical(f)) {
         node_send_error(n, &f->src, f->txn, IDCELL_E_UNSAFE, "TLV", -1, -1,
                         "未知 critical TLV 或畸形载荷");
         return;
@@ -3553,6 +3831,7 @@ static void node_handle_frame(idcell_node_t *n, const idcell_frame_t *f)
         else node_on_read(n, f);
         break;
 
+    case IDCELL_FT_CMD:
     case IDCELL_FT_WRITE:
         node_on_write(n, f);
         break;
@@ -3627,8 +3906,7 @@ static void node_handle_frame(idcell_node_t *n, const idcell_frame_t *f)
                 val = tlv_f64(&t, 0.0); has_val = 1;
             }
         }
-        (void)rc;
-        if (got) {
+        if (rc >= 0 && got && !ctx.invalid) {
             idcell_err_t e = IDCELL_E_NODEV;
             p = peer_get_or_add(n, &f->src);
             if ((strcmp(object, "WRITE") == 0 || ctx.command) &&
@@ -3644,9 +3922,14 @@ static void node_handle_frame(idcell_node_t *n, const idcell_frame_t *f)
             else if (strcmp(code, "E_CTX") == 0)       e = IDCELL_E_CTX;
             else if (strcmp(code, "E_NODEV") == 0)     e = IDCELL_E_NODEV;
             else if (strcmp(code, "E_IDCONFLICT") == 0)e = IDCELL_E_IDCONFLICT;
+            else if (strcmp(code, "E_STATE") == 0)     e = IDCELL_E_STATE;
             n->last_err = (uint8_t)e;
 
             /* 写回执：完整上下文匹配后才交付。 */
+            if (ctx.command && p->is_command) {
+                command_notify(n, p, IDCELL_CMD_REJECTED, e, reason);
+                break;
+            }
             if (ctx.command) {
                 idcell_write_result_t res;
                 memset(&res, 0, sizeof(res));
@@ -3674,16 +3957,33 @@ static void node_handle_frame(idcell_node_t *n, const idcell_frame_t *f)
         break;
     }
 
+    case IDCELL_FT_ACK:
     case IDCELL_FT_DONE: {
         write_receipt_ctx_t ctx;
+        uint8_t result = 255;
+        char reason[64] = {0};
         uint16_t pos = 0;
         idcell_tlv_t t;
         int rc;
         memset(&ctx, 0, sizeof(ctx));
-        while ((rc = idcell_tlv_next(f->payload, f->payload_len, &pos, &t)) == 0)
+        while ((rc = idcell_tlv_next(f->payload, f->payload_len, &pos, &t)) == 0) {
             receipt_ctx_tlv(&ctx, &t);
+            if (t.type == IDCELL_TLV_RESULT && t.len == 1) {
+                if (result != 255) ctx.invalid = 1;
+                result = t.val[0];
+            }
+            if (t.type == IDCELL_EF_REASON) tlv_str(&t, reason, sizeof(reason));
+        }
         p = peer_get_or_add(n, &f->src);
-        if (receipt_matches(p, f, &ctx)) {
+        if (rc < 0 || !receipt_matches(p, f, &ctx)) break;
+        if (p->is_command) {
+            if (result > IDCELL_E_STATE || (result && !reason[0])) break;
+            if (f->type == IDCELL_FT_ACK) {
+                if (!result) command_notify(n, p, IDCELL_CMD_ACCEPTED, IDCELL_OK, NULL);
+            } else {
+                command_notify(n, p, IDCELL_CMD_DONE, (idcell_err_t)result, result ? reason : NULL);
+            }
+        } else if (f->type == IDCELL_FT_DONE) {
             idcell_write_result_t res;
             memset(&res, 0, sizeof(res));
             res.err = IDCELL_OK;
@@ -3859,6 +4159,7 @@ static void node_process_rx(idcell_node_t *n)
  */
 int idcell_node_poll(idcell_node_t *n, uint32_t now_ms)
 {
+    int rx_status = IDCELL_OK;
     if (!n) return IDCELL_E_NODEV;
     n->now_ms = now_ms;
     n->ts_us = (uint64_t)now_ms * 1000ULL;
@@ -3869,7 +4170,8 @@ int idcell_node_poll(idcell_node_t *n, uint32_t now_ms)
     if (n->asleep && n->cfg.wake_profile == IDCELL_WAKE_RX_OFF) return node_sleep_error(n);
 
     if (n->has_tr) {
-        for (;;) {
+        /* 连续满缓冲的适配器也必须让出执行权，让心跳及租约按时处理。 */
+        for (unsigned batch = 0; batch < 4; ++batch) {
             size_t free_cap;
             int got;
 
@@ -3877,7 +4179,12 @@ int idcell_node_poll(idcell_node_t *n, uint32_t now_ms)
             free_cap = sizeof(n->rx_buf) - n->rx_len;
             if (free_cap == 0) break;
             got = n->tr.recv(n->tr.ctx, n->rx_buf + n->rx_len, free_cap, 0);
-            if (got <= 0) break;
+            if (got < 0 || (size_t)got > free_cap) {
+                /* 收包失败仍推进定时器和租约，不能因链路故障而冻结协议状态。 */
+                rx_status = got < 0 ? IDCELL_E_UNAVAILABLE : IDCELL_E_RANGE;
+                break;
+            }
+            if (got == 0) break;
             n->rx_len += (size_t)got;
             node_process_rx(n);
             if ((size_t)got < free_cap) break;
@@ -3886,8 +4193,15 @@ int idcell_node_poll(idcell_node_t *n, uint32_t now_ms)
 
     /* 休眠 mailbox 不在睡眠中执行；唤醒后仍由同一个单写者逐条复验。 */
     if (!n->asleep) node_execute_queued_write(n);
+    if (!n->asleep) advance_command(n);
+    for (int i = 0; i < IDCELL_MAX_PEERS; ++i) {
+        idcell_peer_t *p = &n->peers[i];
+        if (p->used && p->write_pending && p->is_command &&
+            time_reached(now_ms, p->command_timeout_ms))
+            command_notify(n, p, IDCELL_CMD_TIMEOUT, IDCELL_E_UNAVAILABLE, "未收到命令终态");
+    }
     if (!n->asleep) node_send_due_responses(n);
-    if (n->asleep) return IDCELL_OK;
+    if (n->asleep) return rx_status;
 
     /* 所有节点（包括无 cap/req 的纯中继）共用同一 ANNOUNCE 调度。 */
     {
@@ -3954,5 +4268,5 @@ int idcell_node_poll(idcell_node_t *n, uint32_t now_ms)
         }
     }
 
-    return IDCELL_OK;
+    return rx_status;
 }

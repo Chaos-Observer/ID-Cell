@@ -43,6 +43,8 @@ extern "C" {
 /* TLV 头：IDX(2) SUB(1) TYPE(1) LEN(2) */
 #define IDCELL_TLV_HDR_LEN      6
 #define IDCELL_MAX_FRAME        1500
+/* 线上用途标识最多 48 字节，C 数组包含结尾 NUL。 */
+#define IDCELL_MAX_PURPOSE      49
 #define IDCELL_MAX_PAYLOAD      (IDCELL_MAX_FRAME - IDCELL_HDR_LEN - IDCELL_TRAILER_LEN)
 #define IDCELL_MAX_AUTH_PAYLOAD (IDCELL_MAX_PAYLOAD - IDCELL_AUTH_TAG_LEN)
 /* 容量上限。全部可用 -D 覆盖，以适配 MCU 档（NFR-020 RAM ≤ 16 KB）。 */
@@ -156,7 +158,10 @@ typedef enum {
     IDCELL_MEDIA_SUB1G,
     IDCELL_MEDIA_USB,
     IDCELL_MEDIA_ETHERNET,
-    IDCELL_MEDIA_LOOPBACK
+    IDCELL_MEDIA_LOOPBACK,
+    IDCELL_MEDIA_RS485,
+    IDCELL_MEDIA_IPC,
+    IDCELL_MEDIA_CUSTOM
 } idcell_media_t;
 
 typedef enum {
@@ -187,11 +192,11 @@ const char *idcell_topology_name(idcell_topology_t t);
 /* ---------------------------------------------------------------- 传输适配 */
 
 typedef struct idcell_transport {
-    /* 发送一帧的字节流；返回 0 成功，<0 失败 */
+    /* 一次提交一帧，全部接收返回 0。异步发送须在返回前复制字节。 */
     int (*send)(void *ctx, const uint8_t *buf, size_t len);
-    /* 读取一段字节流；返回读到的字节数，0 表示超时无数据，<0 失败 */
+    /* timeout_ms=0 时立即返回。允许短读，最多 cap 字节，无数据返回 0，失败返回负数。 */
     int (*recv)(void *ctx, uint8_t *buf, size_t cap, uint32_t timeout_ms);
-    /* 静态链路画像，MUST 非空（SEC-063 要求声明拓扑与代发范围） */
+    /* 绑定时复制画像。ctx 由调用者持有，须持续有效至节点停止使用该适配器。 */
     const idcell_link_profile_t *profile;
     void *ctx;
 } idcell_transport_t;
@@ -347,6 +352,7 @@ typedef struct {
     /* 可选自定义消息结构集合；为空时使用标准标量 schema 注册表。 */
     uint64_t schema_set[IDCELL_MAX_SCHEMA_SET];
     uint8_t  schema_count;
+    char purpose[IDCELL_MAX_PURPOSE]; /* 可选稳定业务语义 ID，空串表示未声明 */
 } idcell_capability_t;
 
 /* 需求描述：MATCH 段的输入（FR-011）。只说「我要什么」，不含设备身份。 */
@@ -367,6 +373,7 @@ typedef struct {
     /* 与提供方 schema_set 求交；为空表示只接受自动标准标量 schema。 */
     uint64_t schema_set[IDCELL_MAX_SCHEMA_SET];
     uint8_t  schema_count;
+    char purpose[IDCELL_MAX_PURPOSE]; /* 非空时要求能力精确匹配 */
 } idcell_requirement_t;
 
 /* 设备类型注册（§19.5 可选轨）：型号元数据，供工具链与聚合视图使用 */
@@ -657,7 +664,8 @@ typedef int (*idcell_value_fn)(void *ud, uint16_t index, uint8_t sub,
  */
 typedef idcell_quality_t (*idcell_quality_fn)(void *ud, uint16_t index, uint8_t sub);
 
-/* 提供方写入回调：被授权的写请求到达时调用。返回非 OK 即拒绝。 */
+/* 提供方写入回调。检查通过后调用，未安装时拒绝写入并返回 E_NODEV。
+ * 返回 OK 才表示已执行，其他返回值表示拒绝。 */
 typedef int (*idcell_set_fn)(void *ud, uint16_t index, uint8_t sub,
                               double value, const char *intent, uint32_t owner_token);
 
@@ -712,13 +720,17 @@ typedef void (*idcell_write_result_fn)(void *ud, const idcell_did_t *peer,
 idcell_node_t *idcell_node_new(const idcell_node_cfg_t *cfg);
 void           idcell_node_free(idcell_node_t *n);
 
-/* 绑定传输适配器。适配器必须带链路画像（profile 非空）。 */
+/* 缺画像返回 E_CTX，未知介质、非法拓扑或代发标志返回 E_RANGE。 */
+int idcell_link_profile_validate(const idcell_link_profile_t *p);
+
+/* 绑定前校验收发函数及链路画像。失败保留原适配器、画像和接收缓冲。 */
 int idcell_node_set_transport(idcell_node_t *n, const idcell_transport_t *t);
 
-/* 覆盖链路画像（当适配器共享同一 profile 时无需调用） */
+/* 覆盖链路画像。非法画像不生效，调用方可先用 idcell_link_profile_validate 查询原因。 */
 void idcell_node_set_link_profile(idcell_node_t *n, const idcell_link_profile_t *p);
 
 /* 注册能力点。产出能力描述符（§09.2 必需轨）。可重复调用以注册多个能力点。 */
+/* 可写点必须声明 invertible=1 和有效 fail_action，否则返回 IDCELL_E_UNSAFE。 */
 int idcell_node_register_capability(idcell_node_t *n, const idcell_capability_t *cap);
 
 /* 注册需求描述。作为需求方参与 MATCH（FR-011）。 */
@@ -817,7 +829,8 @@ int64_t idcell_clock_map_ns(const idcell_clock_measure_t *m, uint64_t counter);
 
 /*
  * 设备侧执行入口。所有收帧、定时器、周期发布、心跳、租约维护都在这里。
- * now_ms 为单调毫秒。返回值 0 表示本轮正常，负值表示内部错误。
+ * now_ms 为单调毫秒。成功返回 IDCELL_OK，接收错误返回 IDCELL_E_UNAVAILABLE，
+ * 适配器上报的字节数超过缓冲容量时返回 IDCELL_E_RANGE。
  * 本函数不得在中断上下文调用（NFR-025）。
  */
 int idcell_node_poll(idcell_node_t *n, uint32_t now_ms);
@@ -870,6 +883,28 @@ int idcell_node_write_ex(idcell_node_t *n, uint16_t index, uint8_t sub,
                          double value, uint32_t owner_token, const char *intent,
                          const idcell_write_options_t *options);
 
+/* FR-039。执行器在 poll 中非阻塞推进。首次调用 first=1，后续只查询进度。
+ * 返回 IDCELL_CMD_PENDING、IDCELL_OK 或 IDCELL_E_*。失败时可填写 reason。
+ * 同一节点一次执行一条命令。设备驱动自行负责硬件停止与失效保护。 */
+#define IDCELL_CMD_PENDING (-1)
+typedef int (*idcell_command_fn)(void *ud, uint16_t index, uint8_t sub, uint64_t id,
+                                 double arg, const char *intent, int first,
+                                 uint32_t elapsed_ms, char *reason, size_t capacity);
+typedef enum {
+    IDCELL_CMD_ACCEPTED, IDCELL_CMD_DONE, IDCELL_CMD_REJECTED, IDCELL_CMD_TIMEOUT
+} idcell_command_phase_t;
+/* reason 仅在回调期间有效。TIMEOUT 只说明本地未收到终态。 */
+typedef void (*idcell_command_result_fn)(void *ud, const idcell_did_t *peer,
+                                         uint16_t index, uint8_t sub, uint64_t id,
+                                         idcell_command_phase_t phase, idcell_err_t result,
+                                         const char *reason);
+void idcell_node_set_command_handler(idcell_node_t *n, idcell_command_fn fn, void *ud);
+void idcell_node_set_command_result_sink(idcell_node_t *n, idcell_command_result_fn fn, void *ud);
+/* 发送成功不表示已受理。与 WRITE 共用同一对端的未决槽及 command_id 空间。 */
+int idcell_node_command(idcell_node_t *n, uint16_t index, uint8_t sub,
+                        double arg, uint32_t owner_token, const char *intent,
+                        const idcell_write_options_t *options);
+
 /* 显式重协商与中止；pending 状态不会替换仍 active 的旧契约。 */
 int idcell_node_renegotiate(idcell_node_t *n, const idcell_did_t *peer);
 int idcell_node_bind_abort(idcell_node_t *n, const idcell_did_t *peer);
@@ -894,7 +929,8 @@ typedef struct {
 int idcell_node_snapshot(const idcell_node_t *n, idcell_snapshot_t *out);
 int idcell_node_restore(idcell_node_t *n, const idcell_snapshot_t *snapshot);
 
-/* 读取对端某能力点的最新值（需已建立绑定）。 */
+/* 只返回有效期内的 GOOD 缓存。过期、质量降级或无缓存时发起异步 READ 并返回 E_NODEV，
+ * 继续 poll，在 data_sink 检查实际到达的值与质量码。 */
 int idcell_node_read(idcell_node_t *n, const idcell_did_t *peer,
                      uint16_t index, uint8_t sub, double *value);
 

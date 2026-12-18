@@ -70,6 +70,7 @@ static void fill_cap(idcell_capability_t *c)
     memset(c, 0, sizeof(*c));
     c->index = 0x0200;
     c->kind = IDCELL_KIND_STATE;
+    c->invertible = 1;
     c->dir = IDCELL_DIR_RW;
     c->perm = IDCELL_PERM_P2;
     c->qty = IDCELL_QTY_TEMPERATURE;

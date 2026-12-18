@@ -299,6 +299,7 @@ int idcell_node_restore(idcell_node_t *n, const idcell_snapshot_t *snapshot)
         return IDCELL_E_VER;
     /* 恢复的是新执行器：所有租约、会话、token 与 pending 状态立即失效。 */
     memset(n->peers, 0, sizeof(n->peers));
+    memset(&n->job, 0, sizeof(n->job));
     memset(n->completed, 0, sizeof(n->completed));
     memset(n->grants, 0, sizeof(n->grants));
     memset(n->write_queue, 0, sizeof(n->write_queue));

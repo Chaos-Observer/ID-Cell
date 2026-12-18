@@ -228,6 +228,7 @@ static int scene_setup(scene_t *sc, req_kind_t kind)
     snprintf(cap.unit, sizeof(cap.unit), "Cel");
     cap.accept_count = 1;
     snprintf(cap.accept_units[0], sizeof(cap.accept_units[0]), "Cel");
+    cap.invertible = 1;
     cap.dir = IDCELL_DIR_RW;
     cap.perm = IDCELL_PERM_P2;
     cap.conv_class = IDCELL_CONV_T1;
@@ -729,22 +730,25 @@ static void test_wire_clock(void)
     memset(req_pay, 0, sizeof(req_pay));
     memset(resp_pay, 0, sizeof(resp_pay));
 
-    /* 主机 TX：统计类型并留取第一帧 READ */
+    /* 主机 TX：按保留点识别时钟请求，排除普通周期 READ */
     while (idwp_stream_next(&sc.link_b.tx, &f)) {
-        cb[f.type]++;
         if (f.type > 0x18) bad_type = 1;
-        if (f.type == IDWP_T_READ && !have_req) {
+        if (f.type == IDWP_T_READ &&
+            idwp_payload_find_tlv(f.payload, f.payload_len, IDWP_TLV_VALUE, &vt) &&
+            vt.idx == IDCELL_SVC_CLOCK_INDEX) {
+            cb[f.type]++;
             req_f = f;
             req_len = f.payload_len;
             memcpy(req_pay, f.payload, req_len);
             have_req = 1;
         }
     }
-    /* 设备 TX：统计类型并留取第一帧 READ 响应 */
+    /* 设备 TX：按 CLOCK TLV 识别时钟响应 */
     while (idwp_stream_next(&sc.link_a.tx, &f)) {
-        ca[f.type]++;
         if (f.type > 0x18) bad_type = 1;
-        if (f.type == IDWP_T_READ && !have_resp) {
+        if (f.type == IDWP_T_READ &&
+            idwp_payload_find_tlv(f.payload, f.payload_len, IDWP_TLV_CLOCK, NULL)) {
+            ca[f.type]++;
             resp_f = f;
             resp_len = f.payload_len;
             memcpy(resp_pay, f.payload, resp_len);
@@ -752,8 +756,8 @@ static void test_wire_clock(void)
         }
     }
 
-    ok(have_req && cb[IDWP_T_READ] == 1, "主机 TX 恰好一帧 READ");
-    ok(have_resp && ca[IDWP_T_READ] == 1, "设备 TX 恰好一帧 READ 响应");
+    ok(have_req && cb[IDWP_T_READ] == 1, "主机 TX 恰好一帧时钟 READ");
+    ok(have_resp && ca[IDWP_T_READ] == 1, "设备 TX 恰好一帧时钟 READ 响应");
     ok(!bad_type, "线上未出现既有类型表之外的帧类型（无新帧类型）");
     ok(req_f.crc_ok && resp_f.crc_ok, "请求与响应 CRC 均独立核对通过");
 
@@ -781,6 +785,11 @@ static void test_wire_clock(void)
     ok(!idwp_payload_find_tlv(resp_pay, resp_len, IDWP_TLV_VALUE, NULL),
        "服务响应不是能力点读数（无 VALUE TLV）");
 
+    if (!have_req || !have_resp || !idwp_payload_find_tlv(resp_pay, resp_len, IDWP_TLV_CLOCK, &ct)
+        || ct.len != 15) {
+        scene_free(&sc);
+        return;
+    }
     counter  = idwp_get_u64(ct.val);
     tick_ns  = idwp_get_u32(ct.val + 8);
     epoch    = idwp_get_u16(ct.val + 12);

@@ -1,4 +1,4 @@
-﻿/*
+/*
  * ID-CELL 主机侧命令行工具（idcell-cli）
  * ============================================================================
  *
@@ -349,6 +349,7 @@ static int cli_setup(cli_ctx_t *c, const cli_args_t *a)
         idcell_node_register_capability(c->sim, &cap);
         fill_sim_cap(&cap, 0x0200, "imu.temperature", IDCELL_QTY_TEMPERATURE, "Cel",
                      -40.0, 85.0, 200, 2000);
+        cap.invertible = 1;
         cap.dir = IDCELL_DIR_RW;
         cap.perm = IDCELL_PERM_P2;
         idcell_node_register_capability(c->sim, &cap);

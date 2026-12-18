@@ -1,4 +1,4 @@
-﻿# =============================================================================
+# =============================================================================
 # ID-CELL 参考实现 · 构建脚本（Windows / PowerShell）
 #
 # 编译器链：优先用系统里的 cl / gcc / clang；都没有时回落到 ziglang（pip 包）。
@@ -91,8 +91,15 @@ Write-Host "[build] 库对象: $($objs.Count) 个"
 
 $progs = @(
     @{ src = "examples/quickstart.c";     name = "quickstart" },
+    @{ src = "examples/capability.c";     name = "capability" },
+    @{ src = "examples/capability_write.c"; name = "capability-write" },
+    @{ src = "examples/capability_command.c"; name = "capability-command" },
+    @{ src = "examples/source_monitor.c"; name = "source-monitor" },
     @{ src = "tests/selftest.c";         name = "selftest" },
     @{ src = "tests/selftest_wire.c";    name = "selftest-wire" },
+    @{ src = "tests/selftest_source.c";  name = "selftest-source" },
+    @{ src = "examples/session_provider.c"; name = "session-provider" },
+    @{ src = "tests/command_peer.c";     name = "command-peer" },
     @{ src = "tests/idcell_v11_vectors.c"; name = "idcell-v11-vectors" },
     @{ src = "tests/idcell_contract_vectors.c"; name = "idcell-contract-vectors" },
     @{ src = "tests/idcell_discovery_vectors.c"; name = "idcell-discovery-vectors" },

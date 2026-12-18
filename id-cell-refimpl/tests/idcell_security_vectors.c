@@ -114,6 +114,7 @@ static void fill_cap(idcell_capability_t *cap)
     cap->index = 0x0200;
     snprintf(cap->label, sizeof(cap->label), "temperature");
     cap->kind = IDCELL_KIND_STATE;
+    cap->invertible = 1;
     cap->dir = IDCELL_DIR_RW;
     cap->perm = IDCELL_PERM_P2;
     cap->qty = IDCELL_QTY_TEMPERATURE;

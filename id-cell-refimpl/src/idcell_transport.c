@@ -49,10 +49,11 @@ static const idcell_link_profile_t idcell_lb_profile = {
 static int lb_write(idcell_lb_ring_t *r, const uint8_t *buf, size_t len)
 {
     size_t i;
+    size_t available = (r->rd + IDCELL_LB_CAP - r->wr - 1) % IDCELL_LB_CAP;
+    if (len > available) return -1;  /* 先检查整帧空间，失败不留下半帧 */
     for (i = 0; i < len; i++) {
         size_t next = r->wr + 1;
         if (next >= IDCELL_LB_CAP) next = 0;
-        if (next == r->rd) return -1;              /* 缓冲区满 */
         r->data[r->wr] = buf[i];
         r->wr = next;
     }
@@ -153,6 +154,7 @@ static int serial_send(void *ctx, const uint8_t *buf, size_t len)
             if (errno == EINTR) continue;
             return -1;
         }
+        if (!w) return -1;
         off += (size_t)w;
     }
     return 0;
@@ -163,15 +165,16 @@ static int serial_recv(void *ctx, uint8_t *buf, size_t cap, uint32_t timeout_ms)
 {
 #ifdef _WIN32
     idcell_serial_t *s = (idcell_serial_t *)ctx;
-    DWORD avail = 0, got = 0;
-    if (!PeekNamedPipe(s->h, NULL, 0, NULL, &avail, NULL)) return -1;
-    if (avail == 0) {
-        if (timeout_ms == 0) return 0;
-        if (WaitForSingleObject(s->h, timeout_ms) != WAIT_OBJECT_0) return 0;
-        if (!PeekNamedPipe(s->h, NULL, 0, NULL, &avail, NULL)) return -1;
-        if (avail == 0) return 0;
+    COMSTAT status;
+    DWORD errors, got = 0;
+    DWORD start = GetTickCount();
+    for (;;) {
+        if (!ClearCommError(s->h, &errors, &status) || errors) return -1;
+        if (status.cbInQue) break;
+        if (GetTickCount() - start >= timeout_ms) return 0;
+        Sleep(1);
     }
-    if (avail > cap) avail = (DWORD)cap;
+    DWORD avail = status.cbInQue > cap ? (DWORD)cap : status.cbInQue;
     if (!ReadFile(s->h, buf, avail, &got, NULL)) return -1;
     return (int)got;
 #else
@@ -186,11 +189,12 @@ static int serial_recv(void *ctx, uint8_t *buf, size_t cap, uint32_t timeout_ms)
     tv.tv_sec  = (long)(timeout_ms / 1000);
     tv.tv_usec = (long)((timeout_ms % 1000) * 1000);
 
-    rc = select(s->fd + 1, &rf, NULL, NULL, timeout_ms ? &tv : NULL);
-    if (rc <= 0) return 0;
+    rc = select(s->fd + 1, &rf, NULL, NULL, &tv);
+    if (rc < 0) return errno == EINTR ? 0 : -1;
+    if (!rc) return 0;
 
     got = read(s->fd, buf, cap);
-    if (got < 0) return (errno == EINTR) ? 0 : -1;
+    if (got < 0) return (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -1;
     return (int)got;
 #endif
 }
@@ -252,7 +256,7 @@ int idcell_serial_open(const char *port, uint32_t baud, idcell_transport_t *out,
         to.ReadIntervalTimeout      = MAXDWORD;
         to.ReadTotalTimeoutConstant = 0;
         to.WriteTotalTimeoutConstant = 1000;
-        SetCommTimeouts(s->h, &to);
+        if (!SetCommTimeouts(s->h, &to)) { CloseHandle(s->h); free(s); return IDCELL_E_UNSAFE; }
     }
 #else
     {

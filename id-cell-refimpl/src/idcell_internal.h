@@ -191,6 +191,7 @@ double   idcell_get_f64(const uint8_t *p);
 /* v0.9：可接受值类型（§24.8），每项为 (dtype u8, scale_exp u8) */
 #define IDCELL_CF_ACCEPT_T  0x57
 #define IDCELL_CF_SCHEMA    0x58
+#define IDCELL_CF_PURPOSE   0x59
 
 /* 需求描述符字段类型 */
 #define IDCELL_RF_LABEL     0x60
@@ -206,6 +207,7 @@ double   idcell_get_f64(const uint8_t *p);
 /* v0.9：需求方的可接受值类型（§24.8），每项 (dtype u8, scale_exp u8) */
 #define IDCELL_RF_ACCEPT_T  0x6A
 #define IDCELL_RF_SCHEMA    0x6B
+#define IDCELL_RF_PURPOSE   0x6C
 
 /* 错误体字段 */
 #define IDCELL_EF_CODE      0x70
@@ -253,7 +255,10 @@ typedef struct {
     uint8_t  dep_count;
     uint64_t schema_set[IDCELL_MAX_SCHEMA_SET];
     uint8_t  schema_count;
+    char purpose[IDCELL_MAX_PURPOSE];
 } idcell_cap_store_t;
+
+int idcell_purpose_valid(const char *value);
 
 /* 序列化：能力描述符 → TLV 序列（写入 buf，返回写入字节数） */
 int idcell_desc_encode(const idcell_capability_t *c, uint8_t *buf, uint16_t cap);
@@ -329,7 +334,9 @@ typedef struct {
     uint32_t ttl_ms;         /* 数据保鲜上限 T_stale */
     uint32_t last_pub_ms;    /* 上次发布时刻（每个能力点各自计时） */
     uint8_t  subscribed;
-    /* 消费侧最新值缓存 */
+    uint32_t received_ms;
+    uint8_t  sample_seen;
+    /* 最新样本按绑定点隔离，提供侧与消费侧不共享状态。 */
     double   last_value;
     uint64_t last_ts_us;
     uint8_t  value_valid;
@@ -446,6 +453,8 @@ typedef struct {
 
     /* 未决写请求：写是异步的，最终裁决由提供方给出 */
     uint8_t    write_pending;
+    uint8_t    is_command, command_acked;
+    uint32_t   command_timeout_ms;
     uint16_t   write_txn;
     uint16_t   write_index;
     uint8_t    write_sub;
@@ -457,6 +466,8 @@ typedef struct {
     uint64_t   write_authority;
     uint64_t   write_authority_epoch;
     uint64_t   write_member_epoch;
+    uint16_t   rx_cmd_index;
+    uint8_t    rx_cmd_sub, rx_is_cmd;
     uint64_t   rx_command_id;
     uint32_t   rx_binding;
     uint64_t   rx_session;
@@ -496,8 +507,22 @@ typedef struct {
     uint64_t session_id;
     uint64_t command_id;
     uint64_t fingerprint;
+    uint16_t index;
+    uint8_t sub;
     uint64_t age;
+    uint8_t result;
+    char reason[64];
 } idcell_command_done_t;
+
+typedef struct {
+    idcell_command_done_t *entry;
+    uint64_t grant, authority, authority_epoch, member;
+    uint32_t owner, started_ms, deadline_ms;
+    uint16_t txn, index;
+    uint8_t sub, first;
+    double arg;
+    char intent[64];
+} idcell_command_job_t;
 
 #ifndef IDCELL_DISCOVERY_CACHE
 #define IDCELL_DISCOVERY_CACHE 16
@@ -567,6 +592,11 @@ struct idcell_node {
     void          *data_ud;
     idcell_event_fn event_fn;
     void          *event_ud;
+    idcell_command_fn command_fn;
+    void *command_ud;
+    idcell_command_result_fn command_result_fn;
+    void *command_result_ud;
+    idcell_command_job_t job;
     idcell_write_result_fn wres_fn;
     void          *wres_ud;
 
@@ -591,8 +621,6 @@ struct idcell_node {
     char        target_label[IDCELL_MAX_LABEL];
 
     /* 发布调度（提供方侧） */
-    uint64_t    last_pub_ts[IDCELL_MAX_CAPS];
-    uint8_t     pub_valid[IDCELL_MAX_CAPS];
     uint32_t    next_publish_ms;
 
     /* 随机源（挑战生成用） */
@@ -636,6 +664,9 @@ void node_send_range_error(idcell_node_t *n, const idcell_did_t *dst, uint16_t t
                            const char *object, uint16_t index,
                            double lo, double hi, double value);
 idcell_peer_t *peer_get_or_add(idcell_node_t *n, const idcell_did_t *did);
+int peer_lease_valid(const idcell_node_t *n, const idcell_peer_t *p);
+int node_send_sample(idcell_node_t *n, uint8_t type, const idcell_did_t *dst,
+                     uint16_t txn, const uint8_t *payload, uint16_t plen, uint64_t sample_us);
 int  find_match(const idcell_node_t *n, const idcell_requirement_t *req,
                 const char **why);
 void idcell_schema_digest(idcell_schema_def_t *def);

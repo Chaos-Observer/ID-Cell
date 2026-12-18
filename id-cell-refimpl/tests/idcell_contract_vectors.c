@@ -83,6 +83,7 @@ static void fill_cap(idcell_capability_t *c, uint16_t index, idcell_qty_t qty,
     snprintf(c->label, sizeof(c->label), "point.%04x", index);
     c->kind = IDCELL_KIND_STATE;
     c->dir = dir;
+    c->invertible = (dir & IDCELL_DIR_WRITE) != 0;
     c->perm = perm;
     c->qty = qty;
     snprintf(c->unit, sizeof(c->unit), "%s", unit);

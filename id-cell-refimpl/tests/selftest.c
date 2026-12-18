@@ -1,4 +1,4 @@
-﻿/*
+/*
  * ID-CELL 参考实现一致性自测（selftest）
  * ============================================================================
  *
@@ -785,6 +785,240 @@ static void test_stream_reassembly(void)
 
 /* ---------------------------------------------------------------- 5. 注册 */
 
+static int transport_fault(void *ctx, uint8_t *buf, size_t cap, uint32_t timeout_ms)
+{
+    (void)buf;
+    ok(timeout_ms == 0, "poll 使用非阻塞接收");
+    return ctx ? (int)cap + 1 : -1;
+}
+
+static int transport_busy(void *ctx, uint8_t *buf, size_t cap, uint32_t timeout_ms)
+{
+    int *calls = ctx;
+    (void)timeout_ms;
+    if (++*calls > 4) return -1;
+    memset(buf, 0, cap);
+    return (int)cap;
+}
+
+static void test_transport_contract(void)
+{
+    idcell_node_cfg_t cfg = {0};
+    idcell_node_t *node = idcell_node_new(&cfg);
+    idcell_link_profile_t profile = {IDCELL_MEDIA_RS485, IDCELL_TOPO_MULTI_DROP, 75, 256, 0};
+    idcell_transport_t tr = {chunked_send, transport_fault, NULL, NULL};
+    idcell_loopback_t *loop = idcell_loopback_new();
+    idcell_transport_t a, b;
+    uint8_t bytes[1000] = {0};
+    int sent = 0, received = 0, calls = 0;
+
+    group("传输适配器与链路画像");
+    ok(node && loop, "创建测试节点与回环");
+    if (!node || !loop) goto done;
+    ok_eq(idcell_node_set_transport(node, &tr), IDCELL_E_CTX, "缺画像不能绑定");
+    ok(!idcell_node_has_link_profile(node), "失败后没有声明画像");
+    tr.profile = &profile;
+    ok_eq(idcell_node_set_transport(node, &tr), IDCELL_OK, "允许 RS-485 多点画像");
+    profile.t_link_min_ms = 120;
+    profile.media = IDCELL_MEDIA_UNKNOWN;
+    ok_eq(idcell_node_set_transport(node, &tr), IDCELL_E_RANGE, "拒绝未知介质");
+    profile.media = IDCELL_MEDIA_IPC;
+    profile.topology = (idcell_topology_t)99;
+    ok_eq(idcell_node_set_transport(node, &tr), IDCELL_E_RANGE, "拒绝非法拓扑");
+    profile.topology = IDCELL_TOPO_P2P;
+    profile.host_proxy = 2;
+    idcell_node_set_link_profile(node, &profile);
+    ok_eq(idcell_node_link_profile(node)->t_link_min_ms, 75, "绑定时复制画像，错误更新保留原周期");
+    ok_eq(idcell_node_media(node), IDCELL_MEDIA_RS485, "画像更新失败保留原介质");
+    ok_eq(idcell_node_poll(node, 1), IDCELL_E_UNAVAILABLE, "接收失败与空闲分开报告");
+    profile.host_proxy = 0;
+    tr.ctx = node;
+    ok_eq(idcell_node_set_transport(node, &tr), IDCELL_OK, "替换为有效适配器");
+    ok_eq(idcell_node_poll(node, 2), IDCELL_E_RANGE, "接收长度超过容量时拒绝");
+    tr.ctx = &calls;
+    tr.recv = transport_busy;
+    ok_eq(idcell_node_set_transport(node, &tr), IDCELL_OK, "持续可读的适配器");
+    ok_eq(idcell_node_poll(node, 3), IDCELL_OK, "持续可读时 poll 仍有界返回");
+    ok(calls > 0 && calls <= 4, "每次 poll 最多接收四批");
+    ok_eq(idcell_loopback_endpoints(loop, &a, &b), IDCELL_OK, "创建回环端点");
+    while (sent < 100 && a.send(a.ctx, bytes, sizeof(bytes)) == 0) sent++;
+    ok(sent > 0 && sent < 100, "回环容量有限");
+    for (;;) {
+        int got = b.recv(b.ctx, bytes, sizeof(bytes), 0);
+        if (got <= 0) break;
+        received += got;
+    }
+    ok_eq(received, sent * (int)sizeof(bytes), "队满拒绝整帧，不残留部分字节");
+done:
+    idcell_loopback_free(loop);
+    idcell_node_free(node);
+}
+
+static void test_purpose(void)
+{
+    idcell_node_cfg_t cfg = {0};
+    idcell_capability_t cap = {0};
+    idcell_requirement_t req = {0}, decoded;
+    idcell_cap_store_t cached;
+    idcell_node_t *n;
+    uint8_t buf[2048], legacy_digest[32], tagged_digest[32];
+    uint16_t pos;
+    int len, public_view;
+    const char *why = NULL;
+    group("业务用途描述与匹配");
+    idcell_did_generate(0x3344, &cfg.did);
+    n = idcell_node_new(&cfg);
+    cap.index = 1; cap.dir = IDCELL_DIR_R; cap.qty = IDCELL_QTY_TEMPERATURE;
+    cap.dtype = IDCELL_DTYPE_F64;
+    strcpy(cap.label, "temperature"); strcpy(cap.unit, "Cel");
+    req.index = 0xFFFF; req.qty = cap.qty; strcpy(req.unit, "Cel");
+    ok_eq(idcell_node_register_capability(n, &cap), IDCELL_OK, "未标用途的旧能力仍可注册");
+    ok_eq(find_match(n, &req, &why), 0, "省略用途保持旧匹配行为");
+    strcpy(req.purpose, "dew_point");
+    ok_eq(find_match(n, &req, &why), -1, "有用途需求拒绝未标用途的能力");
+    cap.index = 47; strcpy(cap.purpose, "dew_point");
+    ok_eq(idcell_node_register_capability(n, &cap), IDCELL_OK, "注册露点能力");
+    ok_eq(find_match(n, &req, &why), 1, "按用途匹配无需指定点号");
+    strcpy(req.purpose, "setpoint");
+    ok_eq(find_match(n, &req, &why), -1, "同量种同单位的不同用途不能匹配");
+    strcpy(req.purpose, "dew_point");
+    req.index = 1;
+    ok_eq(find_match(n, &req, &why), -1, "显式点号仍是附加硬约束");
+    req.index = 0xFFFF;
+    len = idcell_req_encode(&req, buf, sizeof(buf));
+    ok(len > 0 && idcell_req_decode(buf, (uint16_t)len, &decoded) == 0 &&
+       !strcmp(decoded.purpose, req.purpose), "需求用途编解码往返");
+    pos = (uint16_t)len;
+    idcell_tlv_put(buf, sizeof(buf), &pos, 0, 0, IDCELL_RF_PURPOSE, "dew_point", 9);
+    ok(idcell_req_decode(buf, pos, &decoded) < 0, "重复需求用途被拒绝");
+    for (public_view = 0; public_view <= 1; public_view++) {
+        len = public_view ? idcell_public_desc_encode(&cap, buf, sizeof(buf)) :
+                            idcell_desc_encode(&cap, buf, sizeof(buf));
+        ok(len > 0 && (public_view ? idcell_public_desc_validate(buf, (uint16_t)len) :
+            idcell_authorized_desc_validate(buf, (uint16_t)len)) == 0, "带用途的规范顺序描述符有效");
+        ok(idcell_desc_decode(buf, (uint16_t)len, &cached) == 0 &&
+            !strcmp(cached.purpose, "dew_point"), "公开和授权描述保留用途");
+        idcell_descriptor_digest(public_view, buf, (size_t)len, tagged_digest);
+        cap.purpose[0] = 0;
+        len = public_view ? idcell_public_desc_encode(&cap, buf, sizeof(buf)) :
+                            idcell_desc_encode(&cap, buf, sizeof(buf));
+        idcell_descriptor_digest(public_view, buf, (size_t)len, legacy_digest);
+        ok(memcmp(legacy_digest, tagged_digest, 32) != 0, "用途进入描述摘要");
+        strcpy(cap.purpose, "dew_point");
+    }
+    {
+        const char *bad[] = {"", "DewPoint", "dew point", " dew_point"};
+        unsigned i;
+        for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+            pos = 0;
+            idcell_tlv_put(buf, sizeof(buf), &pos, 0, 0, IDCELL_CF_PURPOSE,
+                           bad[i], (uint16_t)strlen(bad[i]));
+            ok(idcell_desc_decode(buf, pos, &cached) < 0, "非法能力用途拒绝解码");
+            buf[3] = IDCELL_RF_PURPOSE;
+            ok(idcell_req_decode(buf, pos, &decoded) < 0, "非法需求用途拒绝解码");
+        }
+    }
+    {
+        const uint8_t invalid_utf8[] = {0xFF};
+        const uint8_t embedded_nul[] = {'a', 0, 'b'};
+        uint8_t long_value[49];
+        const uint8_t *values[] = {invalid_utf8, embedded_nul, long_value};
+        const uint16_t lengths[] = {1, 3, 49};
+        unsigned i;
+        memset(long_value, 'a', sizeof(long_value));
+        for (i = 0; i < 3; i++) {
+            pos = 0;
+            idcell_tlv_put(buf, sizeof(buf), &pos, 0, 0, IDCELL_CF_PURPOSE, values[i], lengths[i]);
+            ok(idcell_desc_decode(buf, pos, &cached) < 0, "非法原始用途字节被能力解码器拒绝");
+            buf[3] = IDCELL_RF_PURPOSE;
+            ok(idcell_req_decode(buf, pos, &decoded) < 0, "非法原始用途字节被需求解码器拒绝");
+        }
+        for (i = 0; i < 2; i++) {
+            pos = 0;
+            idcell_tlv_put(buf, sizeof(buf), &pos, i == 0 ? 1 : 0, i == 1 ? 1 : 0,
+                           IDCELL_CF_PURPOSE, "dew_point", 9);
+            ok(idcell_desc_decode(buf, pos, &cached) < 0, "能力用途拒绝非零嵌套地址");
+            buf[3] = IDCELL_RF_PURPOSE;
+            ok(idcell_req_decode(buf, pos, &decoded) < 0, "需求用途拒绝非零嵌套地址");
+        }
+        memset(cap.purpose, 'a', 48); cap.purpose[48] = 0;
+        len = idcell_desc_encode(&cap, buf, sizeof(buf));
+        ok(len > 0 && idcell_desc_decode(buf, (uint16_t)len, &cached) == 0 &&
+           strlen(cached.purpose) == 48, "48 字节用途可完整往返");
+        pos = (uint16_t)len;
+        idcell_tlv_put(buf, sizeof(buf), &pos, 0, 0, IDCELL_CF_PURPOSE, "dew_point", 9);
+        ok(idcell_desc_decode(buf, pos, &cached) < 0 &&
+           idcell_authorized_desc_validate(buf, pos) < 0, "重复能力用途拒绝解码和授权校验");
+    }
+    strcpy(cap.purpose, "DewPoint");
+    ok_eq(idcell_node_register_capability(n, &cap), IDCELL_E_RANGE, "能力注册拒绝非法用途");
+    strcpy(req.purpose, "dew point");
+    ok_eq(idcell_node_register_requirement(n, &req), IDCELL_E_RANGE, "需求注册拒绝非法用途");
+    memset(cap.purpose, 'a', sizeof(cap.purpose));
+    ok_eq(idcell_node_register_capability(n, &cap), IDCELL_E_RANGE, "用途超长且无终止符被拒绝");
+    ok(idcell_purpose_valid("vendor.custom_value-2"), "支持共享词表中的扩展用途");
+    idcell_node_free(n);
+}
+
+/* Inject MATCH results to verify consumer-side checks independently of the provider. */
+static void test_purpose_match_result(void)
+{
+    idcell_node_cfg_t cfg = {0};
+    idcell_requirement_t req = {0};
+    idcell_node_t *n;
+    idcell_peer_t *peer;
+    idcell_frame_t frame = {0};
+    uint8_t value[27] = {0};
+    uint16_t pos;
+    int variant;
+    group("业务用途匹配结果复核");
+    idcell_did_generate(0x3345, &cfg.did);
+    n = idcell_node_new(&cfg);
+    req.index = 0xFFFF; req.qty = IDCELL_QTY_TEMPERATURE;
+    req.want_ms = 100; req.stale_ms = 300;
+    strcpy(req.unit, "Cel"); strcpy(req.purpose, "dew_point");
+    idcell_type_list_add(req.accept_types, &req.accept_type_count, IDCELL_DTYPE_F64, 0);
+    ok_eq(idcell_node_register_requirement(n, &req), IDCELL_OK, "注册用途匹配需求");
+    idcell_did_generate(0x3346, &frame.src);
+    frame.dst = cfg.did; frame.type = IDCELL_FT_MATCH;
+    peer = peer_get_or_add(n, &frame.src);
+    peer->role = 2;
+    peer->caps[0].index = 47; peer->caps[0].qty = req.qty;
+    peer->caps[1] = peer->caps[0]; peer->caps[1].index = 48;
+    strcpy(peer->caps[1].purpose, "setpoint");
+    idcell_put_u16(value, 47);
+    idcell_put_u32(value + 5, 20);
+    idcell_put_u32(value + 9, 300);
+    value[13] = 3; memcpy(value + 14, "Cel", 3);
+    value[17] = IDCELL_DTYPE_F64;
+    idcell_put_u64(value + 19, 1);
+    for (variant = 0; variant < 4; variant++) {
+        peer->cap_count = variant == 0 ? 0 : 1;
+        strcpy(peer->caps[0].purpose, variant == 1 ? "" : variant == 2 ? "setpoint" : "dew_point");
+        peer->peer_stage = IDCELL_STAGE_IDLE;
+        pos = 0;
+        idcell_tlv_put(frame.payload, sizeof(frame.payload), &pos, 0, 0,
+                       IDCELL_TLV_MATCH_RES, value, sizeof(value));
+        frame.payload_len = pos;
+        node_test_handle_frame(n, &frame);
+        if (variant < 3)
+            ok(peer->pending_pt_count == 0 && peer->peer_stage == IDCELL_STAGE_IDLE,
+               "缺公共描述、缺用途或错用途不能推进匹配");
+        else
+            ok(peer->pending_pt_count == 1 && peer->peer_stage == IDCELL_STAGE_MATCH &&
+               peer->pending_pts[0].t_want_ms == 100, "用途一致时关联实际点号与需求周期");
+    }
+    peer->cap_count = 2; peer->peer_stage = IDCELL_STAGE_IDLE;
+    idcell_put_u16(value, 48);
+    idcell_tlv_put(frame.payload, sizeof(frame.payload), &pos, 0, 0,
+                   IDCELL_TLV_MATCH_RES, value, sizeof(value));
+    frame.payload_len = pos;
+    node_test_handle_frame(n, &frame);
+    ok(peer->pending_pt_count == 0 && peer->peer_stage == IDCELL_STAGE_IDLE,
+       "多点结果包含错用途时不保留部分匹配");
+    idcell_node_free(n);
+}
+
 static void test_registration(void)
 {
     idcell_node_cfg_t cfg;
@@ -804,6 +1038,7 @@ static void test_registration(void)
     /* 能力注册不依赖设备类型注册（§19.3 X1） */
     memset(&cap, 0, sizeof(cap));
     cap.index = 0x0100;
+    cap.dir = IDCELL_DIR_R;
     snprintf(cap.label, sizeof(cap.label), "accel.x");
     cap.qty = IDCELL_QTY_ACCELERATION;
     snprintf(cap.unit, sizeof(cap.unit), "m/s2");
@@ -839,6 +1074,23 @@ static void test_registration(void)
     req.want_ms = 20;
     req.stale_ms = 500;
     ok_eq(idcell_node_register_requirement(n, &req), IDCELL_OK, "需求注册成功");
+    {
+        const char *why = NULL;
+        req.perm = IDCELL_PERM_P1;
+        ok_eq(find_match(n, &req, &why), 0, "状态需求命中状态点");
+        req.kind = IDCELL_KIND_EVENT;
+        ok_eq(find_match(n, &req, &why), -1, "事件需求不能命中同量种状态点");
+        req.kind = (idcell_kind_t)255;
+        ok_eq(idcell_node_register_requirement(n, &req), IDCELL_E_RANGE, "未知需求类别被拒绝");
+        idcell_dir_t saved_dir = cap.dir;
+        cap.dir = (idcell_dir_t)0;
+        ok_eq(idcell_node_register_capability(n, &cap), IDCELL_E_RANGE, "缺少读写方向被拒绝");
+        cap.dir = (idcell_dir_t)5;
+        ok_eq(idcell_node_register_capability(n, &cap), IDCELL_E_RANGE, "未知方向位被拒绝");
+        cap.dir = saved_dir;
+        cap.trigger = (idcell_trigger_t)255;
+        ok_eq(idcell_node_register_capability(n, &cap), IDCELL_E_RANGE, "未知触发方式被拒绝");
+    }
 
     /* 设备类型注册（可选轨）*/
     {
@@ -944,6 +1196,7 @@ static void make_dev(idcell_node_t **out, idcell_transport_t *tr, dev_state_t *s
     snprintf(cap.unit, sizeof(cap.unit), "Cel");
     cap.accept_count = 1;
     snprintf(cap.accept_units[0], sizeof(cap.accept_units[0]), "Cel");
+    cap.invertible = 1;
     cap.dir = IDCELL_DIR_RW;
     cap.perm = IDCELL_PERM_P2;
     cap.conv_class = IDCELL_CONV_T1;
@@ -991,8 +1244,103 @@ static void on_wres(void *ud, const idcell_did_t *peer, uint16_t index, uint8_t 
     else w->reason[0] = '\0';
 }
 
-static void test_pipeline(void)
+typedef struct {
+    int starts, accepted, rejected, done, timeout;
+    idcell_err_t result;
+} cmd_probe_t;
+
+static int pending_command(void *ud, uint16_t index, uint8_t sub, uint64_t id, double arg,
+                           const char *intent, int first, uint32_t elapsed, char *reason, size_t cap)
 {
+    cmd_probe_t *probe = ud;
+    (void)index; (void)sub; (void)id; (void)arg; (void)intent; (void)elapsed; (void)reason; (void)cap;
+    if (first) probe->starts++;
+    return IDCELL_CMD_PENDING;
+}
+
+static void command_result(void *ud, const idcell_did_t *peer, uint16_t index, uint8_t sub,
+                           uint64_t id, idcell_command_phase_t phase, idcell_err_t result,
+                           const char *reason)
+{
+    cmd_probe_t *probe = ud;
+    (void)peer; (void)index; (void)sub; (void)id; (void)reason;
+    probe->result = result;
+    if (phase == IDCELL_CMD_ACCEPTED) probe->accepted++;
+    if (phase == IDCELL_CMD_REJECTED) probe->rejected++;
+    if (phase == IDCELL_CMD_DONE) probe->done++;
+    if (phase == IDCELL_CMD_TIMEOUT) probe->timeout++;
+}
+
+static void test_command(void)
+{
+    idcell_loopback_t *lb = idcell_loopback_new();
+    idcell_transport_t a, b;
+    idcell_node_t *dev, *host;
+    dev_state_t st;
+    cmd_probe_t probe = {0};
+    idcell_node_cfg_t cfg = { .max_perm = IDCELL_PERM_P2, .proficiency = 2,
+        .lease_ttl_ms = 3000, .announce_ms = 200, .vendor = "Demo", .model = "Controller" };
+    idcell_requirement_t req = { .index = 0x0200, .label = "calibrate", .kind = IDCELL_KIND_COMMAND,
+        .qty = IDCELL_QTY_TEMPERATURE, .unit = "Cel", .accept_count = 1, .accept_units = {"Cel"},
+        .perm = IDCELL_PERM_P2, .want_ms = 200, .stale_ms = 2000 };
+    idcell_write_options_t options = { .command_id = 1, .valid_for_ms = 100 };
+    uint32_t token = 0, now;
+    group("FR-039 命令拒绝和超时");
+    idcell_loopback_endpoints(lb, &a, &b);
+    make_dev(&dev, &a, &st);
+    /* 在首次发现前把测试夹具的温度点配置为校准命令。 */
+    dev->caps[1].kind = IDCELL_KIND_COMMAND;
+    dev->caps[1].dir = IDCELL_DIR_W;
+    idcell_did_t did = idcell_node_did(dev);
+    idcell_did_generate(0x5555, &cfg.did);
+    memset(cfg.cred, 0x5A, sizeof(cfg.cred));
+    host = idcell_node_new(&cfg);
+    idcell_node_set_transport(host, &b);
+    idcell_type_list_add(req.accept_types, &req.accept_type_count, IDCELL_DTYPE_F64, 0);
+    idcell_node_register_requirement(host, &req);
+    idcell_node_set_command_result_sink(host, command_result, &probe);
+    for (now = 0; now < 1200; now += 10) {
+        idcell_node_poll(dev, now);
+        idcell_node_poll(host, now);
+    }
+    ok_eq(idcell_node_owner_token(host, &did, &token), IDCELL_OK, "校准命令点绑定");
+    ok_eq(idcell_node_command(host, req.index, 0, 20, token, "calibrate", &options),
+          IDCELL_OK, "无处理器时请求可发出");
+    idcell_node_poll(dev, now);
+    idcell_node_poll(host, now);
+    ok(probe.rejected == 1 && probe.result == IDCELL_E_NODEV && !probe.accepted && !st.set_calls,
+       "无处理器时明确拒绝，不调用 WRITE setter");
+    idcell_node_set_command_handler(dev, pending_command, &probe);
+    options.command_id++;
+    ok_eq(idcell_node_command(host, req.index, 0, 90, token, "calibrate", &options),
+          IDCELL_OK, "越界命令交由提供方裁决");
+    idcell_node_poll(dev, now + 10);
+    idcell_node_poll(host, now + 10);
+    ok(probe.rejected == 2 && probe.result == IDCELL_E_RANGE && !probe.starts,
+       "越界命令无执行副作用");
+    options.command_id++;
+    ok_eq(idcell_node_command(host, req.index, 0, 20, token, "calibrate", &options),
+          IDCELL_OK, "提交合法命令");
+    idcell_node_poll(dev, now + 20);
+    idcell_node_poll(host, now + 20);
+    ok(probe.accepted == 1 && probe.starts == 1 && !probe.done, "ACK 先于完成");
+    /* 暂停提供方轮询，直到需求方已报告超时。 */
+    idcell_node_poll(host, now + 3200);
+    ok(probe.timeout == 1 && probe.result == IDCELL_E_UNAVAILABLE && !probe.done,
+       "丢失终态只报告本地超时");
+    idcell_node_poll(dev, now + 3210);
+    idcell_node_poll(host, now + 3220);
+    ok(!probe.done && probe.timeout == 1 && probe.starts == 1 && !dev->job.entry,
+       "过期任务退出，迟到回执不产生第二个终态");
+    idcell_node_free(host);
+    idcell_node_free(dev);
+    idcell_loopback_free(lb);
+}
+
+static void test_pipeline(uint32_t provider_min, uint32_t reader_min, int expected_ms)
+{
+    idcell_link_profile_t provider_link = {IDCELL_MEDIA_LOOPBACK, IDCELL_TOPO_P2P, provider_min, 0, 0};
+    idcell_link_profile_t reader_link = {IDCELL_MEDIA_LOOPBACK, IDCELL_TOPO_P2P, reader_min, 0, 0};
     idcell_loopback_t *lb;
     idcell_transport_t tr_a, tr_b;
     idcell_node_t *dev = NULL, *host = NULL;
@@ -1010,7 +1358,11 @@ static void test_pipeline(void)
 
     lb = idcell_loopback_new();
     idcell_loopback_endpoints(lb, &tr_a, &tr_b);
+    tr_a.profile = &provider_link;
+    tr_b.profile = &reader_link;
     make_dev(&dev, &tr_a, &st);
+    strcpy(dev->caps[0].purpose, "motion.acceleration");
+    dev->desc_version++;
 
     /* 主机侧：需求方 */
     memset(&cfg, 0, sizeof(cfg));
@@ -1029,6 +1381,7 @@ static void test_pipeline(void)
 
     memset(&req, 0, sizeof(req));
     snprintf(req.label, sizeof(req.label), "机器人要的加速度");
+    strcpy(req.purpose, "motion.acceleration");
     req.qty = IDCELL_QTY_ACCELERATION;
     snprintf(req.unit, sizeof(req.unit), "m/s2");
     req.accept_count = 1;
@@ -1122,7 +1475,7 @@ static void test_pipeline(void)
     }
 
     /* 周期协商：T_pub = max(T_prod, T_want, T_link_min) */
-    ok_eq((int)ct.pt[0].t_pub_ms, 20, "T_pub = max(T_prod=20, T_want=20) = 20ms");
+    ok_eq((int)ct.pt[0].t_pub_ms, expected_ms, "T_pub 取生产、需求和两端链路下限的最大值");
 
     /* 阶段进入 RUNNING */
     ok(strcmp(idcell_node_peer_stage_name(host, &did), "RUNNING") == 0,
@@ -1660,8 +2013,14 @@ int main(void)
     test_codec();
     test_auth_codec();
     test_stream_reassembly();
+    test_transport_contract();
     test_registration();
-    test_pipeline();
+    test_purpose();
+    test_purpose_match_result();
+    test_command();
+    test_pipeline(0, 0, 20);
+    test_pipeline(75, 30, 75);
+    test_pipeline(30, 75, 75);
     test_no_match();
     test_qty_redline();
     test_period_redline();

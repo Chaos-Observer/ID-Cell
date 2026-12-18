@@ -98,6 +98,9 @@ const char *idcell_media_name(idcell_media_t m)
     case IDCELL_MEDIA_USB:      return "USB";
     case IDCELL_MEDIA_ETHERNET: return "Ethernet";
     case IDCELL_MEDIA_LOOPBACK: return "loopback";
+    case IDCELL_MEDIA_RS485:    return "RS-485";
+    case IDCELL_MEDIA_IPC:      return "IPC";
+    case IDCELL_MEDIA_CUSTOM:   return "custom";
     default:                    return "unknown";
     }
 }
@@ -253,22 +256,32 @@ void idcell_node_free(idcell_node_t *n)
     free(n);
 }
 
+int idcell_link_profile_validate(const idcell_link_profile_t *p)
+{
+    if (!p) return IDCELL_E_CTX;
+    if (p->media <= IDCELL_MEDIA_UNKNOWN || p->media > IDCELL_MEDIA_CUSTOM ||
+        (unsigned)p->topology > IDCELL_TOPO_MESH || p->host_proxy > 1)
+        return IDCELL_E_RANGE;
+    return IDCELL_OK;
+}
+
 int idcell_node_set_transport(idcell_node_t *n, const idcell_transport_t *t)
 {
     if (!n || !t || !t->send || !t->recv) return IDCELL_E_NODEV;
+    int rc = idcell_link_profile_validate(t->profile);
+    if (rc != IDCELL_OK) return rc;
+    n->profile = *t->profile;
+    n->has_profile = 1;
     n->tr = *t;
+    n->tr.profile = &n->profile;
     n->has_tr = 1;
     n->rx_len = 0;
-    if (t->profile) {
-        n->profile = *t->profile;
-        n->has_profile = 1;
-    }
     return IDCELL_OK;
 }
 
 void idcell_node_set_link_profile(idcell_node_t *n, const idcell_link_profile_t *p)
 {
-    if (!n || !p) return;
+    if (!n || idcell_link_profile_validate(p) != IDCELL_OK) return;
     n->profile = *p;
     n->has_profile = 1;
 }
@@ -278,13 +291,22 @@ int idcell_node_register_capability(idcell_node_t *n, const idcell_capability_t 
     uint16_t i;
 
     if (!n || !cap) return IDCELL_E_NODEV;
-    if (n->cap_count >= IDCELL_MAX_CAPS) return IDCELL_E_RANGE;
+    if (cap->purpose[0] && !idcell_purpose_valid(cap->purpose)) return IDCELL_E_RANGE;
+    if (cap->index >= 0xFE00 && cap->index <= 0xFEFF) return IDCELL_E_RANGE;
+
+    if ((unsigned)cap->kind > IDCELL_KIND_COMMAND || (unsigned)cap->trigger > IDCELL_TRIG_BOTH ||
+        cap->dir < IDCELL_DIR_R || cap->dir > IDCELL_DIR_RW)
+        return IDCELL_E_RANGE;
+    if ((cap->dir & IDCELL_DIR_WRITE) &&
+        (cap->invertible != 1 || (unsigned)cap->fail_action > IDCELL_FAIL_DAMP))
+        return IDCELL_E_UNSAFE;
 
     /* 索引唯一性：同一 (index, sub) 不得重复注册 */
     for (i = 0; i < n->cap_count; i++) {
         if (n->caps[i].index == cap->index && n->caps[i].sub == cap->sub)
             return IDCELL_E_IDCONFLICT;
     }
+    if (n->cap_count >= IDCELL_MAX_CAPS) return IDCELL_E_RANGE;
 
     /*
      * 红线（§19.3 X1）：能力注册 MUST NOT 依赖设备类型注册。
@@ -298,7 +320,8 @@ int idcell_node_register_capability(idcell_node_t *n, const idcell_capability_t 
 int idcell_node_register_requirement(idcell_node_t *n, const idcell_requirement_t *req)
 {
     if (!n || !req) return IDCELL_E_NODEV;
-    if (n->req_count >= IDCELL_MAX_REQS) return IDCELL_E_RANGE;
+    if (req->purpose[0] && !idcell_purpose_valid(req->purpose)) return IDCELL_E_RANGE;
+    if ((unsigned)req->kind > IDCELL_KIND_COMMAND || n->req_count >= IDCELL_MAX_REQS) return IDCELL_E_RANGE;
     n->reqs[n->req_count++] = *req;
     return IDCELL_OK;
 }
@@ -401,6 +424,20 @@ void idcell_node_set_event_sink(idcell_node_t *n, idcell_event_fn fn, void *ud)
     n->event_ud = ud;
 }
 
+void idcell_node_set_command_handler(idcell_node_t *n, idcell_command_fn fn, void *ud)
+{
+    if (!n || n->job.entry) return;
+    n->command_fn = fn;
+    n->command_ud = ud;
+}
+
+void idcell_node_set_command_result_sink(idcell_node_t *n, idcell_command_result_fn fn, void *ud)
+{
+    if (!n) return;
+    n->command_result_fn = fn;
+    n->command_result_ud = ud;
+}
+
 void idcell_node_set_write_result_sink(idcell_node_t *n, idcell_write_result_fn fn, void *ud)
 {
     if (!n) return;
@@ -435,7 +472,7 @@ static int node_public_type(uint8_t type)
            type == IDCELL_FT_AUTH;
 }
 
-int node_send_from(idcell_node_t *n, uint8_t type, const idcell_did_t *src,
+static int send_at(idcell_node_t *n, uint64_t ts_us, uint8_t type, const idcell_did_t *src,
                    const idcell_did_t *dst, uint16_t group, uint16_t txn,
                    const uint8_t *payload, uint16_t plen)
 {
@@ -464,6 +501,7 @@ int node_send_from(idcell_node_t *n, uint8_t type, const idcell_did_t *src,
     if (key && plen > IDCELL_MAX_AUTH_PAYLOAD) return IDCELL_E_RANGE;
 
     node_fill_frame(n, &f, type, dst, group);
+    f.ts_us = ts_us;
     if (src) f.src = *src;
     f.txn = txn;
     if (plen) memcpy(f.payload, payload, plen);
@@ -477,8 +515,21 @@ int node_send_from(idcell_node_t *n, uint8_t type, const idcell_did_t *src,
             n->cfg.model, type, plen,
             f.src.b[0], f.src.b[1], f.dst.b[0], f.dst.b[1], f.txn);
 #endif
-    if (n->tr.send(n->tr.ctx, buf, len) < 0) return IDCELL_E_UNSAFE;
+    if (n->tr.send(n->tr.ctx, buf, len) != 0) return IDCELL_E_UNSAFE;
     return IDCELL_OK;
+}
+
+int node_send_from(idcell_node_t *n, uint8_t type, const idcell_did_t *src,
+                   const idcell_did_t *dst, uint16_t group, uint16_t txn,
+                   const uint8_t *payload, uint16_t plen)
+{
+    return send_at(n, n->ts_us, type, src, dst, group, txn, payload, plen);
+}
+
+int node_send_sample(idcell_node_t *n, uint8_t type, const idcell_did_t *dst,
+                     uint16_t txn, const uint8_t *payload, uint16_t plen, uint64_t sample_us)
+{
+    return send_at(n, sample_us, type, NULL, dst, 0, txn, payload, plen);
 }
 
 int node_send(idcell_node_t *n, uint8_t type, const idcell_did_t *dst,
@@ -513,6 +564,10 @@ static void node_error_write_context(idcell_node_t *n, const idcell_did_t *dst,
         NODE_PUT_U64_TLV(IDCELL_TLV_AUTHORITY_EPOCH, p->rx_authority_epoch);
         NODE_PUT_U64_TLV(IDCELL_TLV_MEMBER_EPOCH, p->rx_member_epoch);
         NODE_PUT_U64_TLV(IDCELL_TLV_COMMAND_ID, p->rx_command_id);
+        if (p->rx_is_cmd) {
+            idcell_put_u16(b, p->rx_cmd_index);
+            idcell_tlv_put(payload, cap, pos, p->rx_cmd_index, p->rx_cmd_sub, IDCELL_TLV_INDEX, b, 2);
+        }
 #undef NODE_PUT_U32_TLV
 #undef NODE_PUT_U64_TLV
         return;
@@ -856,6 +911,11 @@ static int match_capability(const idcell_requirement_t *req,
 {
     int i;
 
+    if (req->purpose[0] && strcmp(req->purpose, cap->purpose)) {
+        *why = "业务用途不符（purpose）";
+        return -1;
+    }
+
     /* 量种：不同量种绝不自动换算（§24.2 / FR-081） */
     if (req->qty != cap->qty) {
         *why = "量种不符";
@@ -863,13 +923,16 @@ static int match_capability(const idcell_requirement_t *req,
     }
 
     /* 类型 */
-    if (req->kind != IDCELL_KIND_STATE && req->kind != cap->kind) {
+    if (req->kind != cap->kind) {
         *why = "能力类型不符";
         return -1;
     }
 
-    /* 方向：需求方要读，提供方必须可读 */
-    if (req->kind == IDCELL_KIND_STATE && !(cap->dir & IDCELL_DIR_READ)) {
+    if (req->kind == IDCELL_KIND_COMMAND && !(cap->dir & IDCELL_DIR_WRITE)) {
+        *why = "命令点不可写";
+        return -1;
+    }
+    if (req->kind != IDCELL_KIND_COMMAND && !(cap->dir & IDCELL_DIR_READ)) {
         *why = "方向不符（提供方不可读）";
         return -1;
     }
@@ -928,7 +991,6 @@ int find_match(const idcell_node_t *n, const idcell_requirement_t *req,
 {
     int i;
     for (i = 0; i < n->cap_count; i++) {
-        if (n->caps[i].kind != req->kind && req->kind != IDCELL_KIND_STATE) continue;
         if (req->index != 0xFFFF && n->caps[i].index != req->index) continue;
         if (match_capability(req, &n->caps[i], why) == 0) return i;
     }

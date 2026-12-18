@@ -1,4 +1,4 @@
-﻿/*
+/*
  * ID-CELL 快速应用示例（quickstart）
  * ============================================================================
  *
@@ -225,7 +225,8 @@ int main(void)
     idcell_node_register_capability(imu, &cap);
 
     fill_cap(&cap, 0x0200, "imu.temperature", IDCELL_QTY_TEMPERATURE, "Cel", -40.0, 85.0, 200, 2000);
-    cap.dir  = IDCELL_DIR_RW;                 /* 可写：允许机器人做零点偏置 */
+    cap.invertible = 1;
+    cap.dir = IDCELL_DIR_RW;                 /* 可写：允许机器人做零点偏置 */
     cap.perm = IDCELL_PERM_P2;                /* 写需要 P2 */
     idcell_node_register_capability(imu, &cap);
 

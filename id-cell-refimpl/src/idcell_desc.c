@@ -8,6 +8,25 @@
  */
 #include "idcell_internal.h"
 
+static int purpose_bytes_valid(const uint8_t *value, size_t len)
+{
+    size_t i;
+    if (!len || len >= IDCELL_MAX_PURPOSE) return 0;
+    for (i = 0; i < len; i++)
+        if (!((value[i] >= 'a' && value[i] <= 'z') ||
+              (value[i] >= '0' && value[i] <= '9') ||
+              value[i] == '_' || value[i] == '.' || value[i] == '-')) return 0;
+    return 1;
+}
+
+int idcell_purpose_valid(const char *value)
+{
+    size_t len;
+    if (!value) return 0;
+    for (len = 0; len < IDCELL_MAX_PURPOSE && value[len]; len++) {}
+    return purpose_bytes_valid((const uint8_t *)value, len);
+}
+
 static int put_str(uint8_t *buf, uint16_t cap, uint16_t *pos, uint8_t type, const char *s)
 {
     uint16_t n = 0;
@@ -56,6 +75,8 @@ int idcell_desc_encode(const idcell_capability_t *c, uint8_t *buf, uint16_t cap)
     int i;
 
     if (put_str(buf, cap, &pos, IDCELL_CF_LABEL, c->label) < 0) return -1;
+    if (c->purpose[0] && (!idcell_purpose_valid(c->purpose) ||
+        put_str(buf, cap, &pos, IDCELL_CF_PURPOSE, c->purpose) < 0)) return -1;
 
     b8 = (uint8_t)c->kind;
     idcell_tlv_put(buf, cap, &pos, 0, 0, IDCELL_CF_KIND, &b8, 1);
@@ -136,7 +157,7 @@ int idcell_desc_encode(const idcell_capability_t *c, uint8_t *buf, uint16_t cap)
 int idcell_desc_decode(const uint8_t *buf, uint16_t len, idcell_cap_store_t *out)
 {
     uint16_t pos = 0;
-    int range_seen = 0, range_i = 0;
+    int range_seen = 0, range_i = 0, purpose_seen = 0;
     idcell_tlv_t t;
     int rc;
 
@@ -144,6 +165,10 @@ int idcell_desc_decode(const uint8_t *buf, uint16_t len, idcell_cap_store_t *out
 
     while ((rc = idcell_tlv_next(buf, len, &pos, &t)) == 0) {
         switch (t.type) {
+        case IDCELL_CF_PURPOSE:
+            if (purpose_seen++ || t.idx || t.sub || !purpose_bytes_valid(t.val, t.len)) return -1;
+            get_str(t.val, t.len, out->purpose, sizeof(out->purpose));
+            break;
         case IDCELL_CF_LABEL:    get_str(t.val, t.len, out->label, sizeof(out->label)); break;
         case IDCELL_CF_KIND:     get_u8(t.val, t.len, &out->kind); break;
         case IDCELL_CF_DIR:      get_u8(t.val, t.len, &out->dir); break;
@@ -232,6 +257,8 @@ int idcell_public_desc_encode(const idcell_capability_t *c, uint8_t *buf, uint16
     } while (0)
     if (!c || !buf) return -1;
     if (put_str(buf, cap, &pos, IDCELL_CF_LABEL, c->label) < 0) return -1;
+    if (c->purpose[0] && (!idcell_purpose_valid(c->purpose) ||
+        put_str(buf, cap, &pos, IDCELL_CF_PURPOSE, c->purpose) < 0)) return -1;
     b8 = (uint8_t)c->kind; PUBLIC_PUT(IDCELL_CF_KIND, &b8, 1);
     b8 = (uint8_t)c->dir; PUBLIC_PUT(IDCELL_CF_DIR, &b8, 1);
     b8 = (uint8_t)c->qty; PUBLIC_PUT(IDCELL_CF_DIM, &b8, 1);
@@ -259,19 +286,20 @@ static int public_field_rank(uint8_t type)
 {
     switch (type) {
     case IDCELL_CF_LABEL: return 0;
-    case IDCELL_CF_KIND: return 1;
-    case IDCELL_CF_DIR: return 2;
-    case IDCELL_CF_DIM: return 3;
-    case IDCELL_CF_UNIT: return 4;
-    case IDCELL_CF_ACCEPT: return 5;
-    case IDCELL_CF_CONV: return 6;
-    case IDCELL_CF_DTYPE: return 7;
-    case IDCELL_CF_SCALE: return 8;
-    case IDCELL_CF_ACCEPT_T: return 9;
-    case IDCELL_CF_MINSYNC: return 10;
-    case IDCELL_CF_STALE: return 11;
-    case IDCELL_CF_LOADCAP: return 12;
-    case IDCELL_CF_TRIGGER: return 13;
+    case IDCELL_CF_PURPOSE: return 1;
+    case IDCELL_CF_KIND: return 2;
+    case IDCELL_CF_DIR: return 3;
+    case IDCELL_CF_DIM: return 4;
+    case IDCELL_CF_UNIT: return 5;
+    case IDCELL_CF_ACCEPT: return 6;
+    case IDCELL_CF_CONV: return 7;
+    case IDCELL_CF_DTYPE: return 8;
+    case IDCELL_CF_SCALE: return 9;
+    case IDCELL_CF_ACCEPT_T: return 10;
+    case IDCELL_CF_MINSYNC: return 11;
+    case IDCELL_CF_STALE: return 12;
+    case IDCELL_CF_LOADCAP: return 13;
+    case IDCELL_CF_TRIGGER: return 14;
     default: return -1;
     }
 }
@@ -280,13 +308,17 @@ int idcell_public_desc_validate(const uint8_t *buf, uint16_t len)
 {
     uint16_t pos = 0;
     uint32_t seen = 0;
-    int previous = -1, rank;
+    int previous = -1, rank, purpose_seen = 0;
     idcell_tlv_t t;
     int rc, bit;
     while ((rc = idcell_tlv_next(buf, len, &pos, &t)) == 0) {
         rank = public_field_rank(t.type);
         if (rank < 0 || rank < previous) return -1;
         previous = rank;
+        if (t.type == IDCELL_CF_PURPOSE) {
+            if (purpose_seen++ || t.idx || t.sub || !purpose_bytes_valid(t.val, t.len)) return -1;
+            continue;
+        }
         if (t.type == IDCELL_CF_ACCEPT) {
             if (!desc_string_ok(&t, IDCELL_MAX_UNIT)) return -1;
             continue;
@@ -341,30 +373,31 @@ static int authorized_field_rank(uint8_t type)
 {
     switch (type) {
     case IDCELL_CF_LABEL: return 0;
-    case IDCELL_CF_KIND: return 1;
-    case IDCELL_CF_DIR: return 2;
-    case IDCELL_CF_PERM: return 3;
-    case IDCELL_CF_DIM: return 4;
-    case IDCELL_CF_UNIT: return 5;
-    case IDCELL_CF_ACCEPT: return 6;
-    case IDCELL_CF_CONV: return 7;
-    case IDCELL_CF_DTYPE: return 8;
-    case IDCELL_CF_SCALE: return 9;
-    case IDCELL_CF_ACCEPT_T: return 10;
-    case IDCELL_CF_SCHEMA: return 11;
-    case IDCELL_CF_RANGE: return 12;
-    case IDCELL_CF_PRECISION: return 13;
-    case IDCELL_CF_FRAME: return 14;
-    case IDCELL_CF_INVERT: return 15;
-    case IDCELL_CF_MINSYNC: return 16;
-    case IDCELL_CF_STALE: return 17;
-    case IDCELL_CF_LOADCAP: return 18;
-    case IDCELL_CF_TRIGGER: return 19;
-    case IDCELL_CF_HOLD: return 20;
-    case IDCELL_CF_FAIL: return 21;
-    case IDCELL_CF_PROV: return 22;
-    case IDCELL_CF_ESCALATE: return 23;
-    case IDCELL_CF_DEPS: return 24;
+    case IDCELL_CF_PURPOSE: return 1;
+    case IDCELL_CF_KIND: return 2;
+    case IDCELL_CF_DIR: return 3;
+    case IDCELL_CF_PERM: return 4;
+    case IDCELL_CF_DIM: return 5;
+    case IDCELL_CF_UNIT: return 6;
+    case IDCELL_CF_ACCEPT: return 7;
+    case IDCELL_CF_CONV: return 8;
+    case IDCELL_CF_DTYPE: return 9;
+    case IDCELL_CF_SCALE: return 10;
+    case IDCELL_CF_ACCEPT_T: return 11;
+    case IDCELL_CF_SCHEMA: return 12;
+    case IDCELL_CF_RANGE: return 13;
+    case IDCELL_CF_PRECISION: return 14;
+    case IDCELL_CF_FRAME: return 15;
+    case IDCELL_CF_INVERT: return 16;
+    case IDCELL_CF_MINSYNC: return 17;
+    case IDCELL_CF_STALE: return 18;
+    case IDCELL_CF_LOADCAP: return 19;
+    case IDCELL_CF_TRIGGER: return 20;
+    case IDCELL_CF_HOLD: return 21;
+    case IDCELL_CF_FAIL: return 22;
+    case IDCELL_CF_PROV: return 23;
+    case IDCELL_CF_ESCALATE: return 24;
+    case IDCELL_CF_DEPS: return 25;
     default: return -1;
     }
 }
@@ -374,13 +407,17 @@ int idcell_authorized_desc_validate(const uint8_t *buf, uint16_t len)
     uint16_t pos = 0;
     uint32_t seen = 0;
     unsigned ranges = 0;
-    int previous = -1, rank;
+    int previous = -1, rank, purpose_seen = 0;
     idcell_tlv_t t;
     int rc, bit;
     while ((rc = idcell_tlv_next(buf, len, &pos, &t)) == 0) {
         rank = authorized_field_rank(t.type);
         if (rank < 0 || rank < previous) return -1;
         previous = rank;
+        if (t.type == IDCELL_CF_PURPOSE) {
+            if (purpose_seen++ || t.idx || t.sub || !purpose_bytes_valid(t.val, t.len)) return -1;
+            continue;
+        }
         if (t.type == IDCELL_CF_ACCEPT || t.type == IDCELL_CF_ACCEPT_T ||
             t.type == IDCELL_CF_SCHEMA || t.type == IDCELL_CF_RANGE ||
             t.type == IDCELL_CF_DEPS) {
@@ -436,6 +473,8 @@ int idcell_req_encode(const idcell_requirement_t *r, uint8_t *buf, uint16_t cap)
     int i;
 
     put_str(buf, cap, &pos, IDCELL_RF_LABEL, r->label);
+    if (r->purpose[0] && (!idcell_purpose_valid(r->purpose) ||
+        put_str(buf, cap, &pos, IDCELL_RF_PURPOSE, r->purpose) < 0)) return -1;
     /* v0.8：量种 ID（u8）取代原自由字符串 dim */
     b8 = (uint8_t)r->qty;
     idcell_tlv_put(buf, cap, &pos, 0, 0, IDCELL_RF_DIM, &b8, 1);
@@ -476,7 +515,7 @@ int idcell_req_encode(const idcell_requirement_t *r, uint8_t *buf, uint16_t cap)
 int idcell_req_decode(const uint8_t *buf, uint16_t len, idcell_requirement_t *out)
 {
     uint16_t pos = 0;
-    int range_i = 0;
+    int range_i = 0, purpose_seen = 0;
     idcell_tlv_t t;
     int rc;
 
@@ -486,6 +525,10 @@ int idcell_req_decode(const uint8_t *buf, uint16_t len, idcell_requirement_t *ou
 
     while ((rc = idcell_tlv_next(buf, len, &pos, &t)) == 0) {
         switch (t.type) {
+        case IDCELL_RF_PURPOSE:
+            if (purpose_seen++ || t.idx || t.sub || !purpose_bytes_valid(t.val, t.len)) return -1;
+            get_str(t.val, t.len, out->purpose, sizeof(out->purpose));
+            break;
         case IDCELL_RF_LABEL: get_str(t.val, t.len, out->label, sizeof(out->label)); break;
         case IDCELL_RF_DIM:   get_u8(t.val, t.len, (uint8_t *)&out->qty); break;
         case IDCELL_RF_UNIT:  get_str(t.val, t.len, out->unit, sizeof(out->unit)); break;
