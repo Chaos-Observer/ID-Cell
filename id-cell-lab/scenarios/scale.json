@@ -111,7 +111,7 @@
     { "kind": "stage", "device": "app-current", "peer": "sensor-current", "stage": "active", "description": "current 组绑定成功" },
     { "kind": "stage", "device": "app-lux", "peer": "sensor-lux", "stage": "active", "description": "luminosity 组绑定成功" },
     { "kind": "binds_ok", "op": ">=", "value": 8, "description": "8 组设备全部完成绑定" },
-    { "kind": "events_rx", "op": ">=", "value": 100, "description": "规模场景下事件持续到达" },
+    { "kind": "values_rx", "op": ">=", "value": 100, "description": "规模场景下读数持续到达" },
     { "kind": "drops", "op": "==", "value": 0, "tolerance": 0.0, "description": "无损链路上无丢帧" }
   ]
 }

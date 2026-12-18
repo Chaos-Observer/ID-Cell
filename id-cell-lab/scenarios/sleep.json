@@ -40,6 +40,6 @@
   "asserts": [
     { "kind": "bound", "op": ">=", "value": 1, "description": "至少完成一次绑定" },
     { "kind": "stale_events", "op": ">=", "value": 1, "description": "休眠期间数据过期" },
-    { "kind": "events_rx", "op": ">=", "value": 10, "description": "唤醒后仍有事件到达" }
+    { "kind": "values_rx", "op": ">=", "value": 10, "description": "唤醒后仍有读数到达" }
   ]
 }

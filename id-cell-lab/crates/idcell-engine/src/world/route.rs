@@ -4,7 +4,7 @@ use super::bus::{BusWait, BUS_QUEUE_CAP};
 use super::sched::Event;
 use super::snapshot::FrameView;
 use super::World;
-use crate::link::{is_bus_media, LinkConfig};
+use crate::link::{is_bus_media, LinkConfig, LinkLimits};
 use crate::trace::TraceEntry;
 use idcell_core::{decode_tlvs, ftype, tlv_type, Did, Frame, TlvWriter};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 /// 单跳链路规划结果。
 enum HopPlan {
     /// 已排定发送时刻，携带总时延。
-    Delay(u64),
+    Delay(u64, LinkLimits),
     /// CAN 仲裁落败：帧进入总线等待队列，由 BusRelease 事件重新调度。
     Queued,
 }
@@ -25,9 +25,9 @@ pub(super) fn trace_of(frame: &Frame) -> u32 {
     h ^ (frame.seq as u32).wrapping_mul(0x85EB_CA6B) ^ frame.frame_type as u32
 }
 
-/// 数据面帧：周期事件与查询应答属于批量数据，其余（发现/绑定/配置/ACK…）都算控制面。
+/// 数据面帧：周期读、事件与查询应答属于批量数据，其余（发现/绑定/配置/ACK…）都算控制面。
 fn is_data_frame(ft: u8) -> bool {
-    matches!(ft, ftype::EVENT | ftype::REPLY)
+    matches!(ft, ftype::READ | ftype::EVENT | ftype::REPLY)
 }
 
 impl World {
@@ -209,9 +209,9 @@ impl World {
             ));
             return;
         }
-        let plan = self.hop_plan(from, target, frame, bytes);
-        let delay = match plan {
-            Some(HopPlan::Delay(d)) => d,
+        let plan = self.hop_plan(from, target, frame, bytes, LinkLimits::default());
+        let (delay, limits) = match plan {
+            Some(HopPlan::Delay(d, limits)) => (d, limits),
             // 仲裁等待：帧已进入总线队列，由 BusRelease 事件继续投递。
             Some(HopPlan::Queued) => return,
             None => return,
@@ -230,6 +230,7 @@ impl World {
             self.now_ms + delay,
             Event::Deliver {
                 to: target,
+                limits,
                 bytes: bytes.to_vec(),
                 from: Some(from),
             },
@@ -264,12 +265,16 @@ impl World {
     /// 多跳：逐跳计入链路指标与累计时延，最后一次性投递到终点。
     fn emit_relay_path(&mut self, path: &[usize], frame: &Frame, bytes: &[u8]) {
         let mut total = 0u64;
+        let mut limits = LinkLimits::default();
         for w in path.windows(2) {
             let (a, b) = (w[0], w[1]);
             let from_name = self.devices[a].name.clone();
             let to_name = self.devices[b].name.clone();
-            let delay = match self.hop_plan(a, b, frame, bytes) {
-                Some(HopPlan::Delay(d)) => d,
+            let delay = match self.hop_plan(a, b, frame, bytes, limits) {
+                Some(HopPlan::Delay(d, path_limits)) => {
+                    limits = path_limits;
+                    d
+                }
                 // 多跳途中遇到总线仲裁等待：交由总线队列接续投递。
                 Some(HopPlan::Queued) | None => return,
             };
@@ -308,6 +313,7 @@ impl World {
             self.now_ms + total,
             Event::Deliver {
                 to: dest,
+                limits,
                 bytes: bytes.to_vec(),
                 from: path.get(path.len() - 2).copied(),
             },
@@ -315,12 +321,15 @@ impl World {
     }
 
     /// 单跳链路处理：隔离 / MTU / 丢包 / 时延抖动 / 重排 / 带宽排队 / 总线仲裁 + 指标。
-    fn hop_plan(&mut self, a: usize, b: usize, frame: &Frame, bytes: &[u8]) -> Option<HopPlan> {
+    fn hop_plan(
+        &mut self, a: usize, b: usize, frame: &Frame, bytes: &[u8], prior: LinkLimits,
+    ) -> Option<HopPlan> {
         let len = bytes.len();
         let ft = frame.frame_type;
         let from_name = self.devices.get(a)?.name.clone();
         let to_name = self.devices.get(b)?.name.clone();
         let (cfg, partitioned) = self.link_config(a, b);
+        let limits = prior.combine(cfg.limits());
         if partitioned {
             self.count_drop(a, b);
             self.record_drop_medium(a, b, frame, bytes, &cfg.media, "partitioned");
@@ -483,7 +492,7 @@ impl World {
                         b,
                     );
                     self.push_event(end, Event::BusRelease(bus));
-                    return Some(HopPlan::Delay(delay + tx_ms));
+                    return Some(HopPlan::Delay(delay + tx_ms, limits));
                 }
                 // 仲裁落败：统计与更高/更低优先级帧的关系后进入等待队列。
                 let mut lost = 0u64;
@@ -510,6 +519,7 @@ impl World {
                     order,
                     from: a,
                     to: b,
+                    limits,
                     bytes: bytes.to_vec(),
                     ftype: ft,
                     fseq: frame.seq,
@@ -568,6 +578,7 @@ impl World {
                     order,
                     from: a,
                     to: b,
+                    limits,
                     bytes: bytes.to_vec(),
                     ftype: ft,
                     fseq: frame.seq,
@@ -632,7 +643,7 @@ impl World {
             );
             // 传输结束后排一次释放事件：排队帧在此刻继续调度。
             self.push_event(end, Event::BusRelease(bus));
-            return Some(HopPlan::Delay(delay + queued + tx_ms));
+            return Some(HopPlan::Delay(delay + queued + tx_ms, limits));
         }
         // 交换式/星型中心：每跳叠加存储转发时延。
         if matches!(cfg.topology.as_str(), "switched" | "star_host_proxy") {
@@ -683,7 +694,7 @@ impl World {
             );
         }
         self.count_tx(a, b, len, ft);
-        Some(HopPlan::Delay(delay))
+        Some(HopPlan::Delay(delay, limits))
     }
 
     /// 统计一次真正上介质的发送。
@@ -732,6 +743,7 @@ impl World {
                 self.now_ms + delay + 1,
                 Event::Deliver {
                     to: target,
+                    limits: cfg.limits(),
                     bytes: bytes.to_vec(),
                     from: Some(from),
                 },
@@ -811,7 +823,9 @@ impl World {
         out
     }
 
-    pub(super) fn deliver(&mut self, to: usize, bytes: Vec<u8>, prev: Option<usize>) {
+    pub(super) fn deliver(
+        &mut self, to: usize, bytes: Vec<u8>, prev: Option<usize>, limits: LinkLimits,
+    ) {
         let key = self.devices[to].key.clone();
         let name = self.devices[to].name.clone();
         match Frame::decode_with_key(&bytes, Some(&key)) {
@@ -857,7 +871,7 @@ impl World {
                 let is_flood = frame.dst.is_broadcast()
                     && (self.devices[to].relay || self.is_topology_hub(to));
                 let flood_frame = if is_flood { Some(frame.clone()) } else { None };
-                let actions = self.devices[to].on_frame(self.now_ms, frame);
+                let actions = self.devices[to].on_link_frame(self.now_ms, frame, limits);
                 self.apply_actions(to, actions);
                 // 收到帧可能新建会话/改变状态，需要重算该设备的定时器
                 self.schedule_wake(to);

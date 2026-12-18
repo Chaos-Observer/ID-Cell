@@ -55,7 +55,7 @@
     { "kind": "budget_flash_kb", "op": "<=", "value": 16, "description": "单设备 Flash 估算不超过 16KB" },
     { "kind": "stage", "device": "mcu-master", "peer": "mcu-slave-a", "stage": "active", "description": "小帧预算下仍能完成六段管道" },
     { "kind": "stage", "device": "mcu-master", "peer": "mcu-slave-b", "stage": "active", "description": "第二台从站同样完成绑定" },
-    { "kind": "events_rx", "op": ">=", "value": 8, "description": "数据在主从轮询下持续到达" },
+    { "kind": "values_rx", "op": ">=", "value": 8, "description": "数据在主从轮询下持续到达" },
     { "kind": "bus_turnarounds", "op": ">=", "value": 1, "description": "主从应答发生收发转向" },
     { "kind": "medium_count", "op": ">=", "value": 10, "description": "介质传播记录可见" }
   ]

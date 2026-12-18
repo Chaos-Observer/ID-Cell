@@ -51,7 +51,7 @@
       "name": "valve-01",
       "did": "00000000-00000212",
       "caps": [
-        { "index": 4, "sub": 0, "label": "调节阀开度", "qty": "ratio", "unit": "%", "dtype": "f64", "perm": 3, "dir": 3, "conv": 1, "t_prod_ms": 200, "stale_ms": 3000, "trigger": 1, "fail_action": 1, "range": [0, 100] }
+        { "index": 4, "sub": 0, "label": "调节阀开度", "qty": "ratio", "unit": "%", "dtype": "f64", "perm": 3, "dir": 3, "invertible": true, "conv": 1, "t_prod_ms": 200, "stale_ms": 3000, "trigger": 1, "fail_action": 1, "range": [0, 100] }
       ],
       "values": [
         { "index": 4, "sub": 0, "base": 0.0, "amplitude": 0.0, "period_ms": 1000 }
@@ -69,7 +69,7 @@
         { "qty": "acceleration", "unit": "m/s2", "range": [-20, 20], "want_ms": 300, "stale_ms": 3000 },
         { "qty": "pressure", "unit": "kPa", "range": [0, 100], "want_ms": 300, "stale_ms": 3000 },
         { "qty": "luminosity", "unit": "cd", "range": [0, 1000], "want_ms": 200, "stale_ms": 3000 },
-        { "qty": "ratio", "unit": "%", "kind": 1, "want_ms": 200, "stale_ms": 3000, "range": [0, 100] }
+        { "qty": "ratio", "unit": "%", "kind": 0, "want_ms": 200, "stale_ms": 3000, "range": [0, 100] }
       ]
     }
   ],
@@ -92,7 +92,7 @@
     { "kind": "writes_unit_rejected", "op": ">=", "value": 1, "description": "量种不符的单位被 E_UNIT 拒绝" },
     { "kind": "hold_suppressed", "op": ">=", "value": 5, "description": "稳定保持与按需点按语义抑制主动发布" },
     { "kind": "query_replies", "device": "ctrl-01", "op": ">=", "value": 1, "description": "按需保持点通过 QUERY 提供当前值" },
-    { "kind": "events_rx", "op": ">=", "value": 20, "description": "LEVEL 触发点周期刷新，EDGE 点变化上报" },
+    { "kind": "values_rx", "op": ">=", "value": 20, "description": "LEVEL 触发点周期刷新，EDGE 点变化上报" },
     { "kind": "fail_safe_actions", "op": ">=", "value": 1, "description": "链路中断后输出进入失效安全位" },
     { "kind": "point", "device": "valve-01", "index": 4, "sub": 0, "op": "<=", "value": 0.1, "tolerance": 0.0, "description": "通信失效后开度回到安全值 0%" }
   ]

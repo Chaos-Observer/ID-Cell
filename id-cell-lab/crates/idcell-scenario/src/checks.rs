@@ -15,7 +15,7 @@
 //!   point        —— device 本地维护的点值（index/sub），带容差
 //!   value_prov   —— device 收到的点值来源标记（index/sub）
 //!   frame        —— 帧类型计数，frame 字段为类型名（如 EVENT）
-//!   contract     —— 会话契约字段（field: t_pub/stale/dtype/frame_points/mtu，FR-090）
+//!   contract     —— 会话契约字段（field: index/sub/t_pub/stale/dtype/frame_points/mtu，FR-090）
 //!   contract_unit —— 会话契约协商出的单位（expected 字段）
 //!   offline_reason —— 收到的离线事件按原因码计数（field 为原因名，NFR-042）
 //!   offline_last_ok —— 某设备最近一次离线的原因码与最后成功交互时刻（NFR-042）
@@ -88,6 +88,8 @@ fn counter(world: &World, kind: &str) -> Option<u64> {
         "fail_safe_actions" => world.total_fail_safe_actions(),
         "hold_suppressed" => world.total_hold_suppressed(),
         "events_rx" => world.total_events_rx(),
+        "reads_rx" => world.devices.iter().map(|d| d.counters.reads_rx).sum(),
+        "values_rx" => world.devices.iter().map(|d| d.counters.reads_rx + d.counters.events_rx).sum(),
         "queries_sent" => world.total_queries_sent(),
         "replies_rx" => world.total_replies_rx(),
         "queries_answered" => world.total_queries_answered(),
@@ -256,38 +258,49 @@ pub fn evaluate_one(world: &World, def: &AssertDef) -> AssertResult {
                 def.device, def.index, def.sub, p.value, def.op, def.value, p.quality
             );
         }
-        "value_prov" => {
-            let Some(prov) = world.received_prov(&def.device, def.index, def.sub) else {
-                result.detail = format!("{} 未收到点 ({},{})", def.device, def.index, def.sub);
+        "value" | "value_stale" | "value_prov" | "value_quality" => {
+            let peer = if def.peer.is_empty() {
+                None
+            } else if let Some(source) = world.device(&def.peer) {
+                Some(source.did)
+            } else {
+                result.detail = format!("来源设备 {} 不存在", def.peer);
                 return result;
             };
-            result.passed = compare(&def.op, prov as f64, def.value, def.tolerance);
-            result.detail = format!(
-                "{} 点 ({},{}) 来源 {prov} {} {}",
-                def.device, def.index, def.sub, def.op, def.value
-            );
-        }
-        "value" => {
-            let Some((v, stale, quality)) = world.received_value(&def.device, def.index, def.sub)
+            let Some(reading) = world.device(&def.device)
+                .and_then(|d| d.received_from(peer, def.index, def.sub))
             else {
                 result.detail = format!(
-                    "{} 未收到点 ({},{})",
+                    "{} 点 ({},{}) 无读数或来源不唯一，请检查 peer",
                     def.device, def.index, def.sub
                 );
                 return result;
             };
-            result.passed = compare(&def.op, v, def.value, def.tolerance);
-            result.detail = format!(
-                "{} 点 ({},{}) 实际 {:.3} {} {:.3}{}",
-                def.device,
-                def.index,
-                def.sub,
-                v,
-                def.op,
-                def.value,
-                if stale { "（已过期）" } else { "" }
-            );
-            let _ = quality;
+            let v = reading.value;
+            let stale = reading.stale;
+            if kind == "value_quality" {
+                result.passed = compare(&def.op, reading.quality as f64, def.value, def.tolerance);
+                result.detail = format!("{} 点 {}/{} 质量码 {} {} {}",
+                    def.device, def.index, def.sub, reading.quality, def.op, def.value);
+            } else if kind == "value_prov" {
+                let prov = reading.prov;
+                result.passed = compare(&def.op, prov as f64, def.value, def.tolerance);
+                result.detail = format!(
+                    "{} 点 ({},{}) 来源 {prov} {} {}",
+                    def.device, def.index, def.sub, def.op, def.value
+                );
+            } else if kind == "value_stale" {
+                result.passed = compare(&def.op, u8::from(stale) as f64, def.value, def.tolerance);
+                result.detail = format!("{} 来自 {} 的点 {}/{} 过期={stale}",
+                    def.device, def.peer, def.index, def.sub);
+            } else {
+                result.passed = compare(&def.op, v, def.value, def.tolerance);
+                result.detail = format!(
+                    "{} 点 ({},{}) 实际 {:.3} {} {:.3}{}",
+                    def.device, def.index, def.sub, v, def.op, def.value,
+                    if stale { "（已过期）" } else { "" }
+                );
+            }
         }
         "query_replies" => {
             let count = world.query_reply_count(&def.device) as f64;
@@ -399,11 +412,14 @@ pub fn evaluate_one(world: &World, def: &AssertDef) -> AssertResult {
             result.passed = compare(&def.op, hits, def.value, def.tolerance);
             result.detail = format!("审计导出命中密钥材料 {hits} {} {}", def.op, def.value);
         }
-        "contract" => {            let Some(c) = world.contract_of(&def.device, &def.peer) else {
+        "contract" => {
+            let Some(c) = world.contract_of(&def.device, &def.peer) else {
                 result.detail = format!("{}/{} 无契约", def.device, def.peer);
                 return result;
             };
             let (actual, label) = match def.field.as_str() {
+                "index" => (c.index as f64, "点号"),
+                "sub" => (c.sub as f64, "子号"),
                 "t_pub" => (c.t_pub_ms as f64, "T_pub"),
                 "stale" => (c.stale_ms as f64, "T_stale"),
                 "dtype" => (c.dtype as f64, "dtype"),

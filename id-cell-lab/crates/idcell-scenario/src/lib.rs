@@ -19,5 +19,5 @@ pub use json::{parse as parse_json, Json};
 pub use model::{
     AssertDef, CapDef, DeviceDef, FaultDef, LinkDef, LinkSpec, ReqDef, Scenario, SimDef,
 };
-pub use runner::{apply_fault, run, RunOutcome};
+pub use runner::{apply_fault, run, RunOutcome, ScenarioRunner};
 pub use validate::{validate, DeviceBudget, Issue, Profile, Severity, ValidationReport};

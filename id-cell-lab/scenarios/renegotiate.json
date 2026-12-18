@@ -45,6 +45,6 @@
     { "kind": "stage", "device": "sensor-rn", "peer": "app-rn", "stage": "active", "description": "提供方保持 Active" },
     { "kind": "binds_ok", "op": "==", "value": 2, "tolerance": 0.0, "description": "重协商未产生第二次绑定（两端各一次）" },
     { "kind": "frame", "frame": "RENEGOTIATE", "op": ">=", "value": 1, "description": "线上出现重新协商帧" },
-    { "kind": "events_rx", "op": ">=", "value": 40, "description": "提速后事件数量显著增加" }
+    { "kind": "values_rx", "op": ">=", "value": 40, "description": "提速后读数数量显著增加" }
   ]
 }

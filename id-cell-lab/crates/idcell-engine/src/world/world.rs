@@ -185,29 +185,6 @@ impl World {
         self.finished = true;
     }
 
-    /// 推进单个事件（用于面板的“步进”）。
-    pub fn step_event(&mut self) -> bool {
-        let Some(p) = self.pop_before(u64::MAX) else {
-            return false;
-        };
-        self.now_ms = self.now_ms.max(p.at);
-        match p.event {
-            Event::Tick(id) => self.tick_device(id),
-            Event::Pulse(id) => {
-                if let Some(device) = self.devices.get_mut(id) {
-                    let actions = device.tick(self.now_ms);
-                    self.apply_actions(id, actions);
-                }
-                let next = self.now_ms + self.tick_ms;
-                self.push_event(next, Event::Pulse(id));
-            }
-            Event::Deliver { to, bytes, from } => self.deliver(to, bytes, from),
-            Event::LinkAck(id) => self.on_link_ack_timeout(id),
-            Event::BusRelease(bus) => self.bus_release(bus),
-        }
-        true
-    }
-
     pub(super) fn apply_actions(&mut self, from: usize, actions: Vec<Action>) {
         for action in actions {
             match action {
@@ -644,6 +621,10 @@ impl World {
         p.value = value;
         p.ts_ms = self.now_ms;
         p.quality = idcell_core::consts::quality::GOOD;
+        if self.devices[pi].target_timeouts.contains_key(&(index, sub)) {
+            self.devices[pi].refresh_target(self.now_ms, (index, sub));
+            self.schedule_wake(pi);
+        }
         self.trace.push(TraceEntry::new(
             self.now_ms,
             "panel_write",
@@ -829,13 +810,13 @@ impl World {
 
     pub fn received_value(&self, device: &str, index: u16, sub: u8) -> Option<(f64, bool, u8)> {
         let d = self.device(device)?;
-        d.recv.get(&(index, sub)).map(|v| (v.value, v.stale, v.quality))
+        d.received_from(None, index, sub).map(|v| (v.value, v.stale, v.quality))
     }
 
     /// 收到点值的数据来源标记（0=本地直采，1=网关转发，2=计算生成…）。
     pub fn received_prov(&self, device: &str, index: u16, sub: u8) -> Option<u8> {
         let d = self.device(device)?;
-        d.recv.get(&(index, sub)).map(|v| v.prov)
+        d.received_from(None, index, sub).map(|v| v.prov)
     }
 
     /// 某设备对 peer 的会话是否走了描述缓存复用路径（FR-028）。

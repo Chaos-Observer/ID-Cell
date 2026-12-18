@@ -19,7 +19,7 @@
           "unit": "%",
           "dtype": "f64",
           "perm": 3,
-          "dir": 3,
+          "dir": 3, "invertible": true, "fail_action": 2,
           "range": [0, 100],
           "t_prod_ms": 50,
           "stale_ms": 2000
@@ -37,7 +37,7 @@
       "did": "00000000-000000A2",
       "start_ms": 0,
       "reqs": [
-        { "qty": "ratio", "unit": "%", "kind": 1, "want_ms": 100, "stale_ms": 2000, "range": [0, 100] }
+        { "qty": "ratio", "unit": "%", "kind": 0, "want_ms": 100, "stale_ms": 2000, "range": [0, 100] }
       ]
     },
     {
@@ -45,7 +45,7 @@
       "did": "00000000-000000A3",
       "start_ms": 600,
       "reqs": [
-        { "qty": "ratio", "unit": "%", "kind": 1, "want_ms": 100, "stale_ms": 2000, "range": [0, 100] }
+        { "qty": "ratio", "unit": "%", "kind": 0, "want_ms": 100, "stale_ms": 2000, "range": [0, 100] }
       ]
     },
     {
@@ -54,7 +54,7 @@
       "start_ms": 1500,
       "preempt": true,
       "reqs": [
-        { "qty": "ratio", "unit": "%", "kind": 1, "want_ms": 100, "stale_ms": 2000, "range": [0, 100] }
+        { "qty": "ratio", "unit": "%", "kind": 0, "want_ms": 100, "stale_ms": 2000, "range": [0, 100] }
       ]
     }
   ],

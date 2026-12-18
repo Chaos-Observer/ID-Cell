@@ -12,6 +12,7 @@ pub(super) enum Event {
     Deliver {
         to: usize,
         bytes: Vec<u8>,
+        limits: crate::link::LinkLimits,
         /// 上一跳设备（中继广播时用于排除回程；直连为 None）。
         from: Option<usize>,
     },
@@ -71,28 +72,39 @@ impl World {
         }
     }
 
+    /// 处理不晚于 limit 的一个事件，供场景单步执行和连续推进共用。
+    pub fn step_event_until(&mut self, limit: u64) -> bool {
+        let Some(p) = self.pop_before(limit.min(self.duration_ms)) else {
+            return false;
+        };
+        self.now_ms = self.now_ms.max(p.at);
+        match p.event {
+            Event::Tick(id) => self.tick_device(id),
+            Event::Pulse(id) => {
+                if let Some(device) = self.devices.get_mut(id) {
+                    let actions = device.tick(self.now_ms);
+                    self.apply_actions(id, actions);
+                }
+                let next = self.now_ms + self.tick_ms;
+                self.push_event(next, Event::Pulse(id));
+            }
+            Event::Deliver { to, bytes, from, limits } => self.deliver(to, bytes, from, limits),
+            Event::LinkAck(id) => self.on_link_ack_timeout(id),
+            Event::BusRelease(bus) => self.bus_release(bus),
+        }
+        true
+    }
+
+    pub fn step_event(&mut self) -> bool {
+        self.step_event_until(self.duration_ms)
+    }
+
     pub fn advance_to(&mut self, target: u64) {
         let target = target.min(self.duration_ms);
         if target < self.now_ms {
             return;
         }
-        while let Some(p) = self.pop_before(target) {
-            self.now_ms = self.now_ms.max(p.at);
-            match p.event {
-                Event::Tick(id) => self.tick_device(id),
-                Event::Pulse(id) => {
-                    if let Some(device) = self.devices.get_mut(id) {
-                        let actions = device.tick(self.now_ms);
-                        self.apply_actions(id, actions);
-                    }
-                    let next = self.now_ms + self.tick_ms;
-                    self.push_event(next, Event::Pulse(id));
-                }
-                Event::Deliver { to, bytes, from } => self.deliver(to, bytes, from),
-                Event::LinkAck(id) => self.on_link_ack_timeout(id),
-                Event::BusRelease(bus) => self.bus_release(bus),
-            }
-        }
+        while self.step_event_until(target) {}
         self.now_ms = target;
         if self.now_ms >= self.duration_ms {
             self.finished = true;

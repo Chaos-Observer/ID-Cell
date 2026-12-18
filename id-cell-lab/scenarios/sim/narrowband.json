@@ -40,7 +40,7 @@
   "asserts": [
     { "kind": "stage", "device": "app-ble", "peer": "sensor-ble", "stage": "active", "description": "BLE 窄带链路完成绑定" },
     { "kind": "bound", "description": "至少一次绑定成功" },
-    { "kind": "events_rx", "op": ">=", "value": 10, "description": "受带宽限制仍有事件到达" },
+    { "kind": "values_rx", "op": ">=", "value": 10, "description": "受带宽限制仍有读数到达" },
     { "kind": "frames_tx", "op": ">=", "value": 40, "description": "双向控制与数据帧均被记录" },
     { "kind": "drops", "op": "==", "value": 0, "tolerance": 0.0, "description": "无损链路不应丢帧" }
   ]

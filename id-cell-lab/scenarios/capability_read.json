@@ -1,0 +1,31 @@
+{
+  "name": "注册并提供一个只读水温点",
+  "covers": ["FR-016", "FR-085"],
+  "duration_ms": 2000,
+  "seed": 42,
+  "link": { "media": "loopback", "delay_ms": 1, "t_link_min_ms": 1 },
+  "devices": [
+    {
+      "name": "sensor",
+      "caps": [
+        { "index": 2, "sub": 0, "label": "water.temperature", "dir": 1,
+          "qty": "temperature", "unit": "Cel", "dtype": "f64",
+          "range": [-20, 100], "t_prod_ms": 20, "stale_ms": 500 }
+      ],
+      "values": [{ "index": 2, "sub": 0, "base": 25.0, "amplitude": 0, "noise": 0 }]
+    },
+    {
+      "name": "reader",
+      "reqs": [{ "index": 2, "qty": "temperature", "unit": "Cel",
+                 "range": [0, 90], "want_ms": 100, "stale_ms": 500 }]
+    }
+  ],
+  "asserts": [
+    { "kind": "reads_rx", "op": ">=", "value": 10 },
+    { "kind": "events_rx", "op": "==", "value": 0 },
+    { "kind": "stage", "device": "reader", "peer": "sensor", "stage": "active" },
+    { "kind": "value", "device": "reader", "peer": "sensor", "index": 2, "op": "==", "value": 25 },
+    { "kind": "value_quality", "device": "reader", "peer": "sensor", "index": 2, "op": "==", "value": 0 },
+    { "kind": "value_stale", "device": "reader", "peer": "sensor", "index": 2, "op": "==", "value": 0 }
+  ]
+}

@@ -45,6 +45,6 @@
     { "kind": "binds_ok", "op": ">=", "value": 2, "description": "先完成正常鉴权与绑定" },
     { "kind": "auth_replays", "op": ">=", "value": 1, "description": "重复 nonce 被识别并拒绝" },
     { "kind": "stage", "device": "app-01", "peer": "temp-01", "stage": "active", "description": "重放不破坏既有会话" },
-    { "kind": "events_rx", "op": ">=", "value": 20, "description": "重放后数据照常到达" }
+    { "kind": "values_rx", "op": ">=", "value": 20, "description": "重放后数据照常到达" }
   ]
 }

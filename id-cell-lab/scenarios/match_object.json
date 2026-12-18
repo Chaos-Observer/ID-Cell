@@ -1,0 +1,42 @@
+{
+  "name": "同号温度传感器按测量对象选择，电池传感器延迟上线",
+  "covers": ["FR-012"],
+  "duration_ms": 6500,
+  "seed": 42,
+  "require_link": false,
+  "link": { "media": "loopback", "delay_ms": 1, "t_link_min_ms": 1 },
+  "devices": [
+    {
+      "name": "ambient-sensor",
+      "did": "00000000-00000011",
+      "caps": [
+        { "index": 2, "measured_object": "ambient", "label": "温度", "qty": "temperature", "unit": "C", "dtype": "f64", "range": [-50, 120], "t_prod_ms": 20 }
+      ],
+      "values": [{ "index": 2, "base": 22, "amplitude": 0, "noise": 0 }]
+    },
+    {
+      "name": "pack-sensor",
+      "did": "00000000-00000013",
+      "caps": [
+        { "index": 2, "measured_object": "battery-01", "label": "温度", "qty": "temperature", "unit": "C", "dtype": "f64", "range": [-50, 120], "t_prod_ms": 20 }
+      ],
+      "values": [{ "index": 2, "base": 42, "amplitude": 0, "noise": 0 }]
+    },
+    {
+      "name": "monitor",
+      "did": "00000000-00000012",
+      "reqs": [
+        { "index": 2, "measured_object": "battery-01", "qty": "temperature", "unit": "C", "range": [-30, 100], "want_ms": 50, "stale_ms": 500 }
+      ]
+    }
+  ],
+  "faults": [
+    { "at_ms": 0, "kind": "power_off", "device": "pack-sensor" },
+    { "at_ms": 1500, "kind": "power_on", "device": "pack-sensor" }
+  ],
+  "asserts": [
+    { "kind": "stage", "device": "monitor", "peer": "pack-sensor", "stage": "active", "description": "绑定电池传感器" },
+    { "kind": "value", "device": "monitor", "index": 2, "sub": 0, "op": "==", "value": 42, "tolerance": 0.01, "description": "只读取电池温度" },
+    { "kind": "binds_ok", "op": "==", "value": 2, "description": "只有电池与监控端的一对绑定" }
+  ]
+}

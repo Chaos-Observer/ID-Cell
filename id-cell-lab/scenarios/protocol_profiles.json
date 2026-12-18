@@ -33,7 +33,7 @@
       "did": "00000000-00000062",
       "protocol": "std",
       "reqs": [
-        { "qty": "temperature", "unit": "C", "kind": 1, "want_ms": 200, "stale_ms": 2000 }
+        { "qty": "temperature", "unit": "C", "kind": 0, "want_ms": 200, "stale_ms": 2000 }
       ]
     }
   ],

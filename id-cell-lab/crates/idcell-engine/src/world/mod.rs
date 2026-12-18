@@ -12,6 +12,6 @@ pub use medium::MediumView;
 pub use metrics::Metrics;
 pub use snapshot::{
     AlarmView, DeviceView, FrameView, HistView, LinkView, QueryReplyView, QueryView, SessionView,
-    Snapshot, ValueView,
+    Snapshot, SourceView, ValueView,
 };
 pub use world::{World, WorldConfig, LINK_ACK_TIMEOUT_MS, LINK_MAX_RETX};

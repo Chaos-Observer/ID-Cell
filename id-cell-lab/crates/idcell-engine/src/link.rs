@@ -29,14 +29,17 @@ pub struct MediaSpec {
 pub const MEDIA_CATALOG: &[MediaSpec] = &[
     MediaSpec { id: "loopback", label: "本机回环", class: "local", mtu: 0, delay_ms: 0, jitter_ms: 0, uplink_kbps: 0, downlink_kbps: 0, t_link_min_ms: 0, topology: "p2p", host_proxy: false, segment: false, baud: 0 },
     MediaSpec { id: "ipc", label: "进程间 IPC", class: "local", mtu: 0, delay_ms: 0, jitter_ms: 0, uplink_kbps: 0, downlink_kbps: 0, t_link_min_ms: 0, topology: "p2p", host_proxy: false, segment: false, baud: 0 },
-    MediaSpec { id: "uart", label: "串口 UART", class: "serial", mtu: 512, delay_ms: 2, jitter_ms: 0, uplink_kbps: 115, downlink_kbps: 115, t_link_min_ms: 5, topology: "p2p", host_proxy: false, segment: false, baud: 115_200 },
-    MediaSpec { id: "rs485", label: "RS-485 总线", class: "serial", mtu: 512, delay_ms: 3, jitter_ms: 0, uplink_kbps: 115, downlink_kbps: 115, t_link_min_ms: 5, topology: "multi_drop", host_proxy: false, segment: false, baud: 115_200 },
+    MediaSpec { id: "uart", label: "串口 UART", class: "serial", mtu: 512, delay_ms: 2, jitter_ms: 0, uplink_kbps: 92, downlink_kbps: 92, t_link_min_ms: 5, topology: "p2p", host_proxy: false, segment: false, baud: 115_200 },
+    MediaSpec { id: "rs485", label: "RS-485 总线", class: "serial", mtu: 512, delay_ms: 3, jitter_ms: 0, uplink_kbps: 92, downlink_kbps: 92, t_link_min_ms: 5, topology: "multi_drop", host_proxy: false, segment: false, baud: 115_200 },
     // CAN 单帧 8B，协议帧通过 ISO-TP 分段/重组，因此 segment=true 按整帧语义传递。
-    MediaSpec { id: "can", label: "CAN 总线", class: "bus", mtu: 8, delay_ms: 2, jitter_ms: 0, uplink_kbps: 1000, downlink_kbps: 1000, t_link_min_ms: 2, topology: "multi_master", host_proxy: false, segment: true, baud: 500_000 },
+    MediaSpec { id: "can", label: "CAN 总线", class: "bus", mtu: 8, delay_ms: 2, jitter_ms: 0, uplink_kbps: 500, downlink_kbps: 500, t_link_min_ms: 2, topology: "multi_master", host_proxy: false, segment: true, baud: 500_000 },
     MediaSpec { id: "usb", label: "USB", class: "bus", mtu: 1024, delay_ms: 1, jitter_ms: 0, uplink_kbps: 12_000, downlink_kbps: 12_000, t_link_min_ms: 1, topology: "p2p", host_proxy: true, segment: false, baud: 0 },
     MediaSpec { id: "ethernet", label: "以太网", class: "lan", mtu: 1500, delay_ms: 1, jitter_ms: 0, uplink_kbps: 0, downlink_kbps: 0, t_link_min_ms: 1, topology: "switched", host_proxy: false, segment: false, baud: 0 },
     MediaSpec { id: "wifi", label: "Wi-Fi", class: "wireless", mtu: 1400, delay_ms: 8, jitter_ms: 6, uplink_kbps: 2000, downlink_kbps: 2000, t_link_min_ms: 10, topology: "star_host_proxy", host_proxy: false, segment: false, baud: 0 },
     MediaSpec { id: "ble", label: "蓝牙 BLE", class: "wireless", mtu: 244, delay_ms: 12, jitter_ms: 4, uplink_kbps: 128, downlink_kbps: 128, t_link_min_ms: 20, topology: "p2p", host_proxy: false, segment: false, baud: 0 },
+    // 未建模的链路只给出占位配置，时延、速率与分段能力由场景显式设置。
+    MediaSpec { id: "zigbee", label: "Zigbee（自定义参数）", class: "wireless", mtu: 0, delay_ms: 1, jitter_ms: 0, uplink_kbps: 0, downlink_kbps: 0, t_link_min_ms: 1, topology: "p2p", host_proxy: false, segment: false, baud: 0 },
+    MediaSpec { id: "custom", label: "自定义链路", class: "custom", mtu: 0, delay_ms: 1, jitter_ms: 0, uplink_kbps: 0, downlink_kbps: 0, t_link_min_ms: 1, topology: "p2p", host_proxy: false, segment: false, baud: 0 },
     MediaSpec { id: "sub1g", label: "Sub-1G", class: "wireless", mtu: 64, delay_ms: 20, jitter_ms: 5, uplink_kbps: 50, downlink_kbps: 50, t_link_min_ms: 30, topology: "p2p", host_proxy: false, segment: false, baud: 0 },
     MediaSpec { id: "lora", label: "LoRa", class: "wireless", mtu: 51, delay_ms: 120, jitter_ms: 20, uplink_kbps: 5, downlink_kbps: 5, t_link_min_ms: 150, topology: "p2p", host_proxy: false, segment: false, baud: 0 },
 ];
@@ -57,12 +60,15 @@ pub fn media_catalog_json() -> String {
         if i > 0 {
             s.push(',');
         }
+        let cfg = LinkConfig::media_preset(m.id);
         s.push_str(&format!(
             "{{\"id\":\"{}\",\"label\":\"{}\",\"class\":\"{}\",\"mtu\":{},\"delay_ms\":{},\
              \"jitter_ms\":{},\"uplink_kbps\":{},\"downlink_kbps\":{},\"t_link_min_ms\":{},\
-             \"topology\":\"{}\",\"host_proxy\":{},\"segment\":{},\"baud\":{}}}",
+             \"topology\":\"{}\",\"host_proxy\":{},\"segment\":{},\"baud\":{},\
+             \"turnaround_ms\":{},\"inter_frame_ms\":{},\"echo\":{}}}",
             m.id, m.label, m.class, m.mtu, m.delay_ms, m.jitter_ms, m.uplink_kbps,
-            m.downlink_kbps, m.t_link_min_ms, m.topology, m.host_proxy, m.segment, m.baud
+            m.downlink_kbps, m.t_link_min_ms, m.topology, m.host_proxy, m.segment, m.baud,
+            cfg.turnaround_ms, cfg.inter_frame_ms, cfg.echo
         ));
     }
     s.push(']');
@@ -130,7 +136,39 @@ impl Default for LinkConfig {
     }
 }
 
+/// 交给协议的路径约束，不含介质名称、队列策略或仿真损伤参数。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LinkLimits {
+    pub min_ms: u32,
+    /// 适配器重组之后仍适用的整帧上限，0 表示不另外限制。
+    pub mtu: u16,
+}
+
+impl LinkLimits {
+    pub fn combine(self, other: Self) -> Self {
+        Self {
+            min_ms: self.min_ms.max(other.min_ms),
+            mtu: match (self.mtu, other.mtu) {
+                (0, m) | (m, 0) => m,
+                (a, b) => a.min(b),
+            },
+        }
+    }
+}
+
 impl LinkConfig {
+    pub(crate) fn limits(&self) -> LinkLimits {
+        LinkLimits {
+            min_ms: self.t_link_min_ms,
+            mtu: if self.segment { 0 } else { self.mtu },
+        }
+    }
+
+    /// 保留原场景 LinkSpec 的转换接口。
+    pub fn to_link_config(&self) -> Self {
+        self.clone()
+    }
+
     /// 按介质目录给出默认参数；未知介质回落为默认链路。
     pub fn media_preset(media: &str) -> LinkConfig {
         // RS-485 是典型的半双工共享总线：收发转向有驱动开销、帧间需静默、发送方自听。

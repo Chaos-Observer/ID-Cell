@@ -16,6 +16,7 @@ pub(super) struct BusWait {    /// 仲裁键：数值越小优先级越高。
     pub(super) from: usize,
     pub(super) to: usize,
     pub(super) bytes: Vec<u8>,
+    pub(super) limits: crate::link::LinkLimits,
     pub(super) ftype: u8,
     pub(super) fseq: u16,
     /// 原始源的关联 ID，重发时保持不变。
@@ -36,7 +37,7 @@ impl World {
     pub(super) fn frame_arb(&self, from: usize, ft: u8, _fseq: u16) -> u32 {
         let class: u32 = match ft {
             ftype::ACK | ftype::DONE | ftype::ERROR | ftype::PREEMPT | ftype::LEASE => 0,
-            ftype::EVENT => 2,
+            ftype::READ | ftype::EVENT => 2,
             _ => 1,
         };
         let pri = self.devices.get(from).map(|d| d.bus_priority).unwrap_or(16) as u32;
@@ -133,6 +134,7 @@ impl World {
             end + wait.base_delay,
             Event::Deliver {
                 to: wait.to,
+                limits: wait.limits,
                 bytes: wait.bytes,
                 from: Some(wait.from),
             },

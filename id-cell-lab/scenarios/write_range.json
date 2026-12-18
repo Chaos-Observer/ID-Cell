@@ -19,7 +19,7 @@
           "unit": "%",
           "dtype": "f64",
           "perm": 3,
-          "dir": 3,
+          "dir": 3, "invertible": true, "fail_action": 2,
           "range": [0, 100],
           "t_prod_ms": 50,
           "stale_ms": 2000
@@ -36,7 +36,7 @@
       "name": "app-01",
       "did": "00000000-00000092",
       "reqs": [
-        { "qty": "ratio", "unit": "%", "kind": 1, "want_ms": 100, "stale_ms": 2000, "range": [0, 100] }
+        { "qty": "ratio", "unit": "%", "kind": 0, "want_ms": 100, "stale_ms": 2000, "range": [0, 100] }
       ]
     }
   ],

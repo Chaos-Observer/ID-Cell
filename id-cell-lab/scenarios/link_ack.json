@@ -40,6 +40,6 @@
     { "kind": "link_drops", "op": "==", "value": 0, "description": "重传范围内全部确认，无放弃" },
     { "kind": "binds_ok", "op": ">=", "value": 1, "description": "20% 丢包下仍完成绑定" },
     { "kind": "stage", "device": "ems-01", "peer": "meter-01", "stage": "active", "description": "会话进入 active" },
-    { "kind": "events_rx", "op": ">=", "value": 3, "description": "数据面在有损链路下持续到达" }
+    { "kind": "values_rx", "op": ">=", "value": 3, "description": "数据面在有损链路下持续到达" }
   ]
 }

@@ -280,6 +280,87 @@ pub fn validate(sc: &Scenario) -> ValidationReport {
             err(&mut report, "场景", format!("设备名 {} 重复", d.name));
         }
     }
+    for device in &sc.devices {
+        for rule in &device.logic {
+            if rule.kind.eq_ignore_ascii_case("dew_point") {
+                use idcell_core::{kind, qty};
+                let scope = format!("{}/{}", device.name, rule.name);
+                let [temp, rh] = rule.sources.as_slice() else {
+                    err(&mut report, &scope, "露点需要温度和相对湿度两个输入".into());
+                    continue;
+                };
+                let input = |index, qty, unit: &str, purpose: &str| {
+                    let mut reqs = device.reqs.iter().filter(|r| r.index == Some(index));
+                    let req = reqs.next()?;
+                    if reqs.next().is_some() || req.kind != kind::STATE || req.qty != qty
+                        || req.unit != unit || req.purpose.as_deref() != Some(purpose) { return None; }
+                    req.measured_object.as_deref()
+                };
+                let object = input(temp.0, qty::TEMPERATURE, "Cel", "air_temperature");
+                if temp.0 == rh.0 || object.is_none() || object != input(rh.0, qty::RATIO, "%", "relative_humidity") {
+                    err(&mut report, &scope, "露点输入须依次为同一测量对象的 air_temperature 温度 Cel 和 relative_humidity 比值 %".into());
+                }
+                let valid = device.caps.iter().any(|c| (c.index, c.sub) == rule.output
+                    && c.kind == kind::STATE && c.qty == qty::TEMPERATURE && c.unit == "Cel"
+                    && c.dir == 1 && c.trigger == 0 && c.provenance == 2
+                    && c.purpose.as_deref() == Some("dew_point")
+                    && c.measured_object.as_deref() == object && !rule.sources.contains(&rule.output));
+                if !valid || !rule.target.is_empty() || rule.min_interval_ms != 0 || rule.on_delay_ms != 0
+                    || device.sims.iter().any(|s| (s.index, s.sub) == rule.output)
+                    || device.actuators.iter().any(|a| (a.index, a.sub) == rule.output)
+                    || device.logic.iter().filter(|r| r.output == rule.output && r.target.is_empty()).count() != 1 {
+                    err(&mut report, &scope, "露点输出须为独立的本地只读周期温度点 Cel，purpose=dew_point，prov=2，立即更新".into());
+                }
+            }
+            if let Some(object) = &rule.source_object {
+                let count = sc.object_sources(device, rule).len();
+                let minimum = if rule.recover_ms > 0 || rule.max_return_delta.is_some() { 2 } else { 1 };
+                if count < minimum || !rule.source_peers.is_empty() {
+                    err(&mut report, &device.name, format!(
+                        "规则 {} 的 source_object {object} 需要唯一的同点对象需求和至少 {minimum} 个匹配来源，不能同时指定 source_peers", rule.name
+                    ));
+                }
+            }
+            if rule.source_peers.is_empty() {
+                continue;
+            }
+            let scope = format!("{}/{}", device.name, rule.name);
+            let [point] = rule.sources.as_slice() else {
+                err(&mut report, &scope, "来源优先级仅用于单输入规则".into());
+                continue;
+            };
+            let mut expected = None;
+            for name in &rule.source_peers {
+                let Some(source) = sc.devices.iter().find(|d| &d.name == name) else {
+                    err(&mut report, &scope, format!("来源设备 {name} 不存在"));
+                    continue;
+                };
+                let Some(cap) = source.caps.iter().find(|c| (c.index, c.sub) == *point) else {
+                    err(&mut report, &scope, format!("{name} 缺少点 {}/{}", point.0, point.1));
+                    continue;
+                };
+                if name == &device.name || cap.dir & 1 == 0 {
+                    err(&mut report, &scope, format!("{name} 必须是可读的远端来源"));
+                }
+                let signature = (cap.qty, &cap.unit, &cap.measured_object, &cap.purpose);
+                if expected.is_some_and(|s| s != signature) {
+                    err(&mut report, &scope, "候选来源的量种、单位、测量对象和用途必须相同".into());
+                }
+                expected = Some(signature);
+            }
+        }
+    }
+    // 安装关系通过 DID 和点地址定位，禁止同一地址指向两个物理来源。
+    if sc.devices.iter().any(|d| d.reqs.iter().any(|r| r.measured_object.is_some())
+        || d.logic.iter().any(|r| !r.source_peers.is_empty()))
+    {
+        let mut dids = std::collections::BTreeSet::new();
+        for (i, d) in sc.devices.iter().enumerate() {
+            if !dids.insert(d.resolved_did(i)) {
+                err(&mut report, &d.name, "测量对象匹配需要唯一的设备 DID".into());
+            }
+        }
+    }
     // 默认链路同样受波特率下限约束（未显式连线的设备对会走它）。
     if sc.default_link.baud > 0 && sc.default_link.baud < MIN_BAUD {
         err(
@@ -331,8 +412,23 @@ pub fn validate(sc: &Scenario) -> ValidationReport {
         let limits = profile.limits();
         let scope = format!("{}/{}", d.name, profile.name());
 
-        // FR-107：0xFE00–0xFEFF 为协议保留服务点，用户能力点不得占用。
+        // FR-074 以完整点地址判重，与是否采用对象选源无关。
+        let mut points = std::collections::BTreeSet::new();
         for c in &d.caps {
+            if !points.insert((c.index, c.sub)) {
+                err(&mut report, &scope, format!("能力点 {}/{} 重复", c.index, c.sub));
+            }
+            if c.target_timeout_ms.is_some() {
+                let point = format!("点 {}/{}", c.index, c.sub);
+                if c.dir & 2 == 0 || !matches!(c.fail_action, 1 | 2) {
+                    err(&mut report, &scope, format!("{point} 配置目标超时时必须可写且指定回落动作"));
+                }
+                if !c.range.0.is_finite() || !c.range.1.is_finite() || c.range.0 > c.range.1
+                    || (c.fail_action == 2 && !(c.range.0..=c.range.1).contains(&0.0))
+                {
+                    err(&mut report, &scope, format!("{point} 回落值超出量程或量程无效"));
+                }
+            }
             if (0xFE00..=0xFEFF).contains(&c.index) {
                 err(
                     &mut report,

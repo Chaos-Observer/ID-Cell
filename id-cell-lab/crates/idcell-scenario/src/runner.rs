@@ -37,7 +37,7 @@ impl RunOutcome {
         }
         let m = &self.snapshot.metrics;
         s.push_str(&format!(
-            "],\"metrics\":{{\"frames_tx\":{},\"frames_rx\":{},\"drops\":{},\"duplicated\":{},\"crc_errors\":{},\"avg_latency_ms\":{},\"max_latency_ms\":{},\"binds_ok\":{},\"binds_fail\":{},\"resumes_ok\":{},\"group_ok\":{},\"group_missing\":{},\"group_rejects\":{},\"config_ok\":{},\"config_rejects\":{},\"reneg_ok\":{},\"cmds_sent\":{},\"cmd_acks\":{},\"done_rx\":{},\"done_errors\":{},\"desc_frag_tx\":{},\"desc_frag_rx\":{},\"desc_reassemble_ok\":{},\"desc_crc_errors\":{},\"desc_oversize\":{},\"link_retx\":{},\"link_acks\":{},\"link_drops\":{},\"bus_contention\":{},\"bus_deferrals\":{},\"bus_poll_drops\":{},\"bus_busy_ms\":{},\"provision_ok\":{},\"stale_events\":{},\"timeouts\":{},\"writes_ok\":{},\"writes_rejected\":{},\"events_rx\":{},\"queries_sent\":{},\"replies_rx\":{},\"queries_answered\":{},\"query_timeouts\":{}}}}}",
+            "],\"metrics\":{{\"frames_tx\":{},\"frames_rx\":{},\"drops\":{},\"duplicated\":{},\"crc_errors\":{},\"avg_latency_ms\":{},\"max_latency_ms\":{},\"binds_ok\":{},\"binds_fail\":{},\"resumes_ok\":{},\"group_ok\":{},\"group_missing\":{},\"group_rejects\":{},\"config_ok\":{},\"config_rejects\":{},\"reneg_ok\":{},\"cmds_sent\":{},\"cmd_acks\":{},\"done_rx\":{},\"done_errors\":{},\"desc_frag_tx\":{},\"desc_frag_rx\":{},\"desc_reassemble_ok\":{},\"desc_crc_errors\":{},\"desc_oversize\":{},\"link_retx\":{},\"link_acks\":{},\"link_drops\":{},\"bus_contention\":{},\"bus_deferrals\":{},\"bus_poll_drops\":{},\"bus_busy_ms\":{},\"provision_ok\":{},\"stale_events\":{},\"timeouts\":{},\"writes_ok\":{},\"writes_rejected\":{},\"events_rx\":{},\"reads_rx\":{},\"queries_sent\":{},\"replies_rx\":{},\"queries_answered\":{},\"query_timeouts\":{}}}}}",
             m.frames_tx,
             m.frames_rx,
             m.drops,
@@ -76,6 +76,7 @@ impl RunOutcome {
             bind_sum(&self.snapshot, |c| c.writes_ok),
             bind_sum(&self.snapshot, |c| c.writes_rejected),
             bind_sum(&self.snapshot, |c| c.events_rx),
+            bind_sum(&self.snapshot, |c| c.reads_rx),
             bind_sum(&self.snapshot, |c| c.queries_sent),
             bind_sum(&self.snapshot, |c| c.replies_rx),
             bind_sum(&self.snapshot, |c| c.queries_answered),
@@ -186,26 +187,85 @@ pub fn apply_fault(world: &mut World, f: &FaultDef) -> Result<(), String> {
     }
 }
 
-/// 按时间线注入故障并运行完整场景。
-///
-/// 时间推进采用 `advance_to`，因此故障在目标毫秒处、且在该时刻所有已排队
-/// 事件处理完之后才生效——与真实世界“先发生再改变介质”的直觉一致。
-pub fn run(scenario: &Scenario, trace_path: Option<&Path>) -> Result<RunOutcome, String> {
-    // 物理上不可能的场景直接拒绝启动，避免“跑完 0 帧再排查”。
-    let validation = scenario.validate();
-    if validation.has_errors() {
-        return Err(format!("场景校验未通过：\n{}", validation.text()));
-    }
-    let mut world = scenario.build_world();
+/// CLI 和控制台共用的场景时间线。场景解析时已按时间稳定排序。
+pub struct ScenarioRunner {
+    scenario: Scenario,
+    validation: ValidationReport,
+    pub world: World,
+    next_fault: usize,
+}
 
-    for f in &scenario.faults {
-        if f.at_ms >= scenario.duration_ms {
-            continue;
-        }
-        world.advance_to(f.at_ms);
-        apply_fault(&mut world, f)?;
+impl ScenarioRunner {
+    pub fn new(scenario: Scenario) -> Result<Self, String> {
+        let validation = scenario.validate();
+        validation.check()?;
+        let world = scenario.build_validated_world(&validation);
+        Ok(Self {
+            scenario,
+            validation,
+            world,
+            next_fault: 0,
+        })
     }
-    world.run();
+
+    pub fn scenario(&self) -> &Scenario {
+        &self.scenario
+    }
+
+    pub fn reset(&mut self) {
+        self.world = self.scenario.build_validated_world(&self.validation);
+        self.next_fault = 0;
+    }
+
+    // 结束时刻只结算引擎事件，定时操作的有效区间为 [0, duration_ms)。
+    fn next_fault_ms(&self) -> Option<u64> {
+        self.scenario.faults
+            .get(self.next_fault)
+            .map(|f| f.at_ms)
+            .filter(|&at| at < self.scenario.duration_ms)
+    }
+
+    fn inject_next(&mut self) -> Result<(), String> {
+        let fault = &self.scenario.faults[self.next_fault];
+        apply_fault(&mut self.world, fault)
+            .map_err(|e| format!("{} ms · {} · {e}", fault.at_ms, fault.kind))?;
+        self.next_fault += 1;
+        Ok(())
+    }
+
+    /// 同一毫秒先处理引擎队列，再执行定时操作。失败时保留当前操作和时钟。
+    pub fn advance_to(&mut self, target_ms: u64) -> Result<(), String> {
+        while let Some(at) = self.next_fault_ms().filter(|&at| at <= target_ms) {
+            self.world.advance_to(at);
+            self.inject_next()?;
+        }
+        self.world.advance_to(target_ms);
+        Ok(())
+    }
+
+    pub fn run_to_end(&mut self) -> Result<(), String> {
+        self.advance_to(self.scenario.duration_ms)
+    }
+
+    /// 步进一次引擎事件或一次定时操作，队列耗尽后收尾。
+    pub fn step_event(&mut self) -> Result<(), String> {
+        let limit = self.next_fault_ms().unwrap_or(self.scenario.duration_ms);
+        if self.world.step_event_until(limit) {
+            return Ok(());
+        }
+        self.world.advance_to(limit);
+        if limit < self.scenario.duration_ms {
+            self.inject_next()?;
+        }
+        Ok(())
+    }
+}
+
+/// 按时间线注入故障并运行完整场景。
+pub fn run(scenario: &Scenario, trace_path: Option<&Path>) -> Result<RunOutcome, String> {
+    let mut runner = ScenarioRunner::new(scenario.clone())?;
+    runner.run_to_end()?;
+    let ScenarioRunner { world, validation, .. } = runner;
 
     let snapshot = world.snapshot(400);
     let assertions = evaluate_all(&world, &scenario.asserts);

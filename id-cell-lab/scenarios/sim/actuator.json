@@ -50,7 +50,7 @@
       "did": "00000000-00000113",
       "boot_ms": 800,
       "caps": [
-        { "index": 2, "sub": 0, "label": "风阀开度", "qty": "ratio", "unit": "%", "dtype": "f64", "dir": 3, "range": [0, 100], "t_prod_ms": 250, "stale_ms": 3000 }
+        { "index": 2, "sub": 0, "label": "风阀开度", "qty": "ratio", "unit": "%", "dtype": "f64", "dir": 3, "invertible": true, "fail_action": 2, "range": [0, 100], "t_prod_ms": 250, "stale_ms": 3000 }
       ],
       "values": [
         { "index": 2, "sub": 0, "base": 0.0, "amplitude": 0.0, "period_ms": 1000, "noise": 0.0 }

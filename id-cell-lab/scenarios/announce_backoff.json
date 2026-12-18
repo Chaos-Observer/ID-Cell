@@ -41,6 +41,6 @@
     { "kind": "discover_backoff_max_ms", "op": "<=", "value": 8250, "description": "退避有上限（8s + 250ms 抖动）" },
     { "kind": "binds_ok", "op": ">=", "value": 16, "description": "8 个消费方在提供方上线后全部完成绑定" },
     { "kind": "frame", "frame": "HELLO", "op": ">=", "value": 8, "description": "每个消费方都收到公共描述" },
-    { "kind": "events_rx", "op": ">=", "value": 16, "description": "绑定后数据面正常" }
+    { "kind": "values_rx", "op": ">=", "value": 16, "description": "绑定后数据面正常" }
   ]
 }

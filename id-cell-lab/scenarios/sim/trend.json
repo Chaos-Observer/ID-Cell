@@ -12,7 +12,7 @@
       "did": "00000000-00000131",
       "caps": [
         { "index": 1, "sub": 0, "label": "温度", "qty": "temperature", "unit": "C", "dtype": "f64", "t_prod_ms": 100, "stale_ms": 2000 },
-        { "index": 2, "sub": 0, "label": "输出", "qty": "ratio", "unit": "%", "dtype": "f64", "dir": 3, "range": [0, 100], "t_prod_ms": 100, "stale_ms": 2000 }
+        { "index": 2, "sub": 0, "label": "输出", "qty": "ratio", "unit": "%", "dtype": "f64", "dir": 3, "invertible": true, "fail_action": 2, "range": [0, 100], "t_prod_ms": 100, "stale_ms": 2000 }
       ],
       "values": [
         { "index": 1, "sub": 0, "base": 20.0, "amplitude": 5.0, "period_ms": 4000, "noise": 0.02 },

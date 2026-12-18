@@ -42,7 +42,7 @@
     { "at_ms": 1500, "kind": "sleep", "device": "temp-01", "intent": "提供方进入休眠，先声明离线" }
   ],
   "asserts": [
-    { "kind": "events_rx", "op": ">=", "value": 2, "description": "离线前已正常收到事件" },
+    { "kind": "values_rx", "op": ">=", "value": 2, "description": "离线前已正常收到读数" },
     { "kind": "offline_sent", "op": ">=", "value": 1, "description": "休眠前主动发出 OFFLINE" },
     { "kind": "frame", "frame": "OFFLINE", "op": ">=", "value": 1, "description": "线上可观察到 OFFLINE 帧" },
     { "kind": "stage", "device": "app-01", "peer": "temp-01", "stage": "closed", "description": "消费侧收到 OFFLINE 后立即关闭会话，不靠心跳超时" }

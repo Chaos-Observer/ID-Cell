@@ -39,7 +39,7 @@
   ],
   "asserts": [
     { "kind": "stage", "device": "eth-hmi", "peer": "eth-plc", "stage": "active", "description": "经交换机建立会话" },
-    { "kind": "events_rx", "op": ">=", "value": 10, "description": "数据经交换机两跳到达" },
+    { "kind": "values_rx", "op": ">=", "value": 10, "description": "数据经交换机两跳到达" },
     { "kind": "switched_hops", "op": ">=", "value": 10, "description": "交换机计入存储转发时延" },
     { "kind": "unicast_hops", "op": ">=", "value": 10, "description": "单播按两跳累计" },
     { "kind": "medium_count", "op": ">=", "value": 10, "description": "介质传播记录可见" }

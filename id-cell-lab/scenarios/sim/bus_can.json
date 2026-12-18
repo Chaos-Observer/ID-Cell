@@ -49,7 +49,7 @@
   "asserts": [
     { "kind": "stage", "device": "can-app", "peer": "can-node-a", "stage": "active", "description": "CAN 节点 A 完成绑定" },
     { "kind": "stage", "device": "can-app", "peer": "can-node-b", "stage": "active", "description": "CAN 节点 B 完成绑定" },
-    { "kind": "events_rx", "op": ">=", "value": 10, "description": "多主节点数据都能到达" },
+    { "kind": "values_rx", "op": ">=", "value": 10, "description": "多主节点数据都能到达" },
     { "kind": "bus_busy_ms", "op": ">=", "value": 5, "description": "CAN 总线存在实际占用" },
     { "kind": "bus_deferrals", "op": ">=", "value": 1, "description": "总线忙时帧进入仲裁等待" },
     { "kind": "bus_arb_won", "op": ">=", "value": 1, "description": "高优先级帧赢得仲裁后继续发送" },

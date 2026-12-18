@@ -1,0 +1,35 @@
+{
+  "name": "同类温度点按需求索引匹配，环境温度排在电池温度之前",
+  "covers": ["FR-012"],
+  "duration_ms": 3000,
+  "seed": 42,
+  "require_link": false,
+  "key": "idcell-lab-key",
+  "link": { "media": "loopback", "delay_ms": 1, "t_link_min_ms": 1 },
+  "devices": [
+    {
+      "name": "thermometer",
+      "did": "00000000-00000011",
+      "caps": [
+        { "index": 1, "label": "环境温度", "qty": "temperature", "unit": "C", "dtype": "f64", "range": [-50, 120], "t_prod_ms": 20 },
+        { "index": 2, "label": "电池温度", "qty": "temperature", "unit": "C", "dtype": "f64", "range": [-50, 120], "t_prod_ms": 20 }
+      ],
+      "values": [
+        { "index": 1, "base": 22, "amplitude": 0, "noise": 0 },
+        { "index": 2, "base": 42, "amplitude": 0, "noise": 0 }
+      ]
+    },
+    {
+      "name": "monitor",
+      "did": "00000000-00000012",
+      "reqs": [
+        { "index": 2, "qty": "temperature", "unit": "C", "range": [-30, 100], "want_ms": 50, "stale_ms": 500 }
+      ]
+    }
+  ],
+  "asserts": [
+    { "kind": "stage", "device": "monitor", "peer": "thermometer", "stage": "active", "description": "监控端建立绑定" },
+    { "kind": "contract", "device": "monitor", "peer": "thermometer", "field": "index", "op": "==", "value": 2, "description": "绑定电池点而非同单位的环境点" },
+    { "kind": "value", "device": "monitor", "index": 2, "sub": 0, "op": "==", "value": 42, "tolerance": 0.01, "description": "电池温度为 42 °C" }
+  ]
+}

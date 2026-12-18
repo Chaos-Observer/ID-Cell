@@ -59,6 +59,6 @@
     { "kind": "binds_ok", "op": "==", "value": 0, "description": "量种/单位/量程任一不满足都不产生绑定" },
     { "kind": "binds_fail", "op": ">=", "value": 1, "description": "量程未被覆盖的需求在 MATCH 阶段被拒" },
     { "kind": "frame", "frame": "MATCH", "op": ">=", "value": 1, "description": "公共视图不含量程，需由提供方在 MATCH 阶段复核" },
-    { "kind": "events_rx", "op": "==", "value": 0, "description": "未命中就没有订阅事件" }
+    { "kind": "values_rx", "op": "==", "value": 0, "description": "未命中就没有读数" }
   ]
 }

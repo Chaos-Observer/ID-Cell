@@ -21,6 +21,7 @@ pub struct SessionView {
 
 #[derive(Debug, Clone)]
 pub struct ValueView {
+    pub source: Option<String>,
     pub index: u16,
     pub sub: u8,
     pub label: String,
@@ -77,6 +78,19 @@ pub struct HistView {
 }
 
 #[derive(Debug, Clone)]
+pub struct SourceView {
+    pub rule: String,
+    pub peer: String,
+    pub selected: bool,
+    pub available: bool,
+    pub out_of_range: bool,
+    pub input: Option<f64>,
+    pub output: Option<f64>,
+    pub remaining_ms: Option<u64>,
+    pub blocked_limit: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
 pub struct DeviceView {
     pub name: String,
     pub did: String,
@@ -101,6 +115,7 @@ pub struct DeviceView {
     /// 点位历史（每点最近 32 条）。
     pub history: Vec<HistView>,
     pub sessions: Vec<SessionView>,
+    pub sources: Vec<SourceView>,
     pub values: Vec<ValueView>,
     pub queries: Vec<QueryView>,
     pub counters: DeviceCounters,
@@ -221,6 +236,35 @@ impl World {
                     error: s.error.map(|e| e.name().to_string()),
                 })
                 .collect();
+            let mut sources = Vec::new();
+            for (rule, state) in d.rules.iter().zip(&d.logic_state) {
+                let Some(&(index, sub)) = rule.sources.first() else { continue };
+                for &peer in &rule.source_peers {
+                    let input = d.received_from(Some(peer), index, sub)
+                        .filter(|_| d.powered && d.valid_input(self.now_ms, peer, index, sub).is_some())
+                        .map(|v| v.value);
+                    let out_of_range = input.is_some_and(|v| !rule.accepts_input(v));
+                    let available = input.is_some() && !out_of_range;
+                    let selected = available && state.selected_peer == Some(peer);
+                    let remaining_ms = state.recovering
+                        .filter(|(candidate, _)| available && *candidate == peer)
+                        .map(|(_, since)| rule.recover_ms.saturating_sub(self.now_ms.saturating_sub(since)));
+                    sources.push(SourceView {
+                        rule: rule.name.clone(),
+                        peer: self.did_map.get(&peer)
+                            .map(|i| self.devices[*i].name.clone())
+                            .unwrap_or_else(|| peer.to_hex()),
+                        selected,
+                        available,
+                        input,
+                        out_of_range,
+                        output: state.last_out.filter(|_| selected),
+                        remaining_ms,
+                        blocked_limit: rule.max_return_delta
+                            .filter(|_| available && state.return_blocked == Some(peer)),
+                    });
+                }
+            }
             let mut values = Vec::new();
             for ((idx, sub), p) in &d.points {
                 let label = d.cap(*idx, *sub).map(|c| c.label.clone()).unwrap_or_default();
@@ -228,11 +272,8 @@ impl World {
                     .cap(*idx, *sub)
                     .map(|c| (c.dtype, c.dir, c.range))
                     .unwrap_or((idcell_core::consts::dtype::F64, 1, (-1e9, 1e9)));
-                let (value, stale, quality, prov, at) = match d.recv.get(&(*idx, *sub)) {
-                    Some(v) => (v.value, v.stale, v.quality, v.prov, v.received_ms),
-                    None => (p.value, false, p.quality, 0, p.ts_ms),
-                };
                 values.push(ValueView {
+                    source: None,
                     index: *idx,
                     sub: *sub,
                     label,
@@ -240,28 +281,28 @@ impl World {
                     dir,
                     lo,
                     hi,
-                    value,
-                    quality,
-                    prov,
-                    stale,
-                    age_ms: self.now_ms.saturating_sub(at),
+                    value: p.value,
+                    quality: p.quality,
+                    prov: 0,
+                    stale: false,
+                    age_ms: self.now_ms.saturating_sub(p.ts_ms),
                 });
             }
-            for ((idx, sub), v) in &d.recv {
-                if d.points.contains_key(&(*idx, *sub)) {
-                    continue;
-                }
-                let label = d.cap(*idx, *sub).map(|c| c.label.clone()).unwrap_or_default();
-                let (dtype, dir, (lo, hi)) = d
-                    .cap(*idx, *sub)
-                    .map(|c| (c.dtype, c.dir, c.range))
-                    .unwrap_or((idcell_core::consts::dtype::F64, 1, (-1e9, 1e9)));
+            for ((peer, idx, sub), v) in &d.recv {
+                let sender = self.devices.iter().find(|dev| dev.did == *peer);
+                let source = sender.map(|dev| dev.name.clone());
+                let cap = sender.and_then(|dev| dev.cap(*idx, *sub));
+                let label = cap.map(|c| c.label.clone()).unwrap_or_default();
+                let (dtype, (lo, hi)) = cap
+                    .map(|c| (c.dtype, c.range))
+                    .unwrap_or((idcell_core::consts::dtype::F64, (-1e9, 1e9)));
                 values.push(ValueView {
+                    source,
                     index: *idx,
                     sub: *sub,
                     label,
                     dtype,
-                    dir,
+                    dir: 1,
                     lo,
                     hi,
                     value: v.value,
@@ -346,6 +387,7 @@ impl World {
                     .collect(),
                 sessions,
                 values,
+                sources,
                 queries,
                 counters: d.counters.clone(),
                 owner_token: d.owner.as_ref().map(|o| o.token).unwrap_or(0),
@@ -506,6 +548,20 @@ impl Snapshot {
                     }
                 ));
             }
+            if !d.sources.is_empty() {
+                s.push_str("],\"sources\":[");
+                for (j, src) in d.sources.iter().enumerate() {
+                    if j > 0 { s.push(','); }
+                    let number = |v: Option<f64>| v.map(json_num).unwrap_or_else(|| "null".into());
+                    s.push_str(&format!(
+                        "{{\"rule\":\"{}\",\"peer\":\"{}\",\"selected\":{},\"available\":{},\"out_of_range\":{},\"input\":{},\"output\":{},\"remaining_ms\":{},\"blocked_limit\":{}}}",
+                        json_escape(&src.rule), json_escape(&src.peer), src.selected, src.available,
+                        src.out_of_range, number(src.input), number(src.output),
+                        src.remaining_ms.map(|ms| ms.to_string()).unwrap_or_else(|| "null".into()),
+                        number(src.blocked_limit)
+                    ));
+                }
+            }
             s.push_str("],\"values\":[");
             for (j, v) in d.values.iter().enumerate() {
                 if j > 0 {
@@ -526,10 +582,14 @@ impl Snapshot {
                     v.stale,
                     v.age_ms
                 ));
+                if let Some(source) = &v.source {
+                    s.pop();
+                    s.push_str(&format!(",\"source\":\"{}\"}}", json_escape(source)));
+                }
             }
             s.push_str("],\"counters\":{");
             s.push_str(&format!(
-                "\"tx\":{},\"rx\":{},\"binds_ok\":{},\"binds_fail\":{},\"retries\":{},\"stale_events\":{},\"session_timeouts\":{},\"writes_ok\":{},\"writes_rejected\":{},\"events_rx\":{},\"asleep_drops\":{},\"queries_sent\":{},\"replies_rx\":{},\"queries_answered\":{},\"query_timeouts\":{},\"proto_rejects\":{},\"resumes_ok\":{},\"group_rounds\":{},\"group_ok\":{},\"group_missing\":{},\"group_rejects\":{},\"config_ok\":{},\"config_rejects\":{},\"reneg_sent\":{},\"reneg_ok\":{},\"cmds_sent\":{},\"commands_rx\":{},\"cmd_acks\":{},\"done_sent\":{},\"done_rx\":{},\"done_errors\":{},\"cmd_rejects\":{},\"link_ack_tx\":{},\"dup_drops\":{},\"provision_sent\":{},\"provision_ok\":{},\"provision_rejects\":{},\"desc_frag_tx\":{},\"desc_frag_rx\":{},\"desc_reassemble_ok\":{},\"desc_crc_errors\":{},\"desc_oversize\":{},\"logic_fired\":{},\"actuator_moves\":{},\"state_changes\":{},\"alarms_raised\":{},\"alarms_cleared\":{},\"alarms_escalated\":{},\"writes_converted\":{},\"writes_unit_rejected\":{},\"fail_safe_actions\":{},\"hold_suppressed\":{}",
+                "\"tx\":{},\"rx\":{},\"binds_ok\":{},\"binds_fail\":{},\"retries\":{},\"stale_events\":{},\"session_timeouts\":{},\"writes_ok\":{},\"writes_rejected\":{},\"events_rx\":{},\"reads_rx\":{},\"asleep_drops\":{},\"queries_sent\":{},\"replies_rx\":{},\"queries_answered\":{},\"query_timeouts\":{},\"proto_rejects\":{},\"resumes_ok\":{},\"group_rounds\":{},\"group_ok\":{},\"group_missing\":{},\"group_rejects\":{},\"config_ok\":{},\"config_rejects\":{},\"reneg_sent\":{},\"reneg_ok\":{},\"cmds_sent\":{},\"commands_rx\":{},\"cmd_acks\":{},\"done_sent\":{},\"done_rx\":{},\"done_errors\":{},\"cmd_rejects\":{},\"link_ack_tx\":{},\"dup_drops\":{},\"provision_sent\":{},\"provision_ok\":{},\"provision_rejects\":{},\"desc_frag_tx\":{},\"desc_frag_rx\":{},\"desc_reassemble_ok\":{},\"desc_crc_errors\":{},\"desc_oversize\":{},\"logic_fired\":{},\"actuator_moves\":{},\"state_changes\":{},\"alarms_raised\":{},\"alarms_cleared\":{},\"alarms_escalated\":{},\"writes_converted\":{},\"writes_unit_rejected\":{},\"fail_safe_actions\":{},\"hold_suppressed\":{}",
                 d.counters.tx,
                 d.counters.rx,
                 d.counters.binds_ok,
@@ -540,6 +600,7 @@ impl Snapshot {
                 d.counters.writes_ok,
                 d.counters.writes_rejected,
                 d.counters.events_rx,
+                d.counters.reads_rx,
                 d.counters.asleep_drops,
                 d.counters.queries_sent,
                 d.counters.replies_rx,

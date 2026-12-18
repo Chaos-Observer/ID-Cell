@@ -32,7 +32,7 @@
       "name": "hmi-desc",
       "did": "00000000-000000A2",
       "reqs": [
-        { "qty": "ratio", "unit": "%", "kind": 1, "want_ms": 100, "stale_ms": 2000 }
+        { "qty": "ratio", "unit": "%", "kind": 0, "want_ms": 100, "stale_ms": 2000 }
       ]
     }
   ],

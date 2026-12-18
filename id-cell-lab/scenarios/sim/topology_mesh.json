@@ -47,7 +47,7 @@
   ],
   "asserts": [
     { "kind": "stage", "device": "mesh-hmi", "peer": "mesh-plc", "stage": "active", "description": "网格对端经多跳建立会话" },
-    { "kind": "events_rx", "op": ">=", "value": 10, "description": "数据经两级中继到达" },
+    { "kind": "values_rx", "op": ">=", "value": 10, "description": "数据经两级中继到达" },
     { "kind": "unicast_hops", "op": ">=", "value": 20, "description": "单播按三跳累计" },
     { "kind": "medium_count", "op": ">=", "value": 10, "description": "介质传播记录可见" },
     { "kind": "drops", "op": "<=", "value": 0, "description": "有中继路径时不丢包" }

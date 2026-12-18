@@ -1,0 +1,32 @@
+{
+  "name": "控制器在线，阀门目标超时后回到量程下限",
+  "duration_ms": 4200,
+  "seed": 11,
+  "require_link": false,
+  "link": { "delay_ms": 1, "media": "loopback", "t_link_min_ms": 1 },
+  "devices": [
+    {
+      "name": "valve", "did": "00000000-00000031",
+      "caps": [
+        { "index": 7, "label": "开度", "qty": "ratio", "unit": "%", "range": [5, 100], "dtype": "f64", "dir": 3, "invertible": true, "perm": 3, "t_prod_ms": 20, "stale_ms": 2000, "target_timeout_ms": 350, "fail_action": 1 }
+      ],
+      "values": [{ "index": 7, "base": 5 }]
+    },
+    {
+      "name": "controller", "did": "00000000-00000032", "preempt": true,
+      "reqs": [{ "index": 7, "qty": "ratio", "unit": "%", "range": [5, 100], "kind": 0, "want_ms": 100, "stale_ms": 2000 }]
+    }
+  ],
+  "faults": [
+    { "at_ms": 1100, "kind": "write", "device": "controller", "peer": "valve", "index": 7, "value": 65, "intent": "打开" },
+    { "at_ms": 1300, "kind": "write", "device": "controller", "peer": "valve", "index": 7, "value": 75, "intent": "刷新开度" },
+    { "at_ms": 1450, "kind": "write", "device": "controller", "peer": "valve", "index": 7, "value": 125, "intent": "越界请求不得续期" }
+  ],
+  "asserts": [
+    { "kind": "writes_ok", "op": "==", "value": 2 },
+    { "kind": "writes_rejected", "op": ">=", "value": 1 },
+    { "kind": "fail_safe_actions", "op": "==", "value": 1, "description": "超时只回落一次" },
+    { "kind": "point", "device": "valve", "index": 7, "op": "==", "value": 5, "description": "阀门恢复到 5%" },
+    { "kind": "stage", "device": "controller", "peer": "valve", "stage": "active", "description": "通信仍然在线" }
+  ]
+}

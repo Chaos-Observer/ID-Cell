@@ -59,7 +59,7 @@
     { "kind": "stage", "device": "app-01", "peer": "sensor-01", "stage": "active", "description": "App 完成六段管道" },
     { "kind": "stage", "device": "sensor-01", "peer": "app-01", "stage": "active", "description": "传感器侧进入 Active" },
     { "kind": "bound", "description": "至少完成一次绑定" },
-    { "kind": "events_rx", "op": ">=", "value": 20, "description": "订阅事件持续到达" },
+    { "kind": "values_rx", "op": ">=", "value": 20, "description": "周期读数持续到达" },
     { "kind": "value", "device": "app-01", "index": 1, "sub": 0, "op": ">=", "value": 19.0, "tolerance": 0.0, "description": "收到有效温度" }
   ]
 }

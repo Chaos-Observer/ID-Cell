@@ -55,6 +55,6 @@
     { "kind": "sub_rejects", "op": ">=", "value": 1, "description": "第二个订阅达到 load_cap 被结构化拒绝" },
     { "kind": "frame", "frame": "ERROR", "op": ">=", "value": 1, "description": "拒绝以 ERROR 帧返回" },
     { "kind": "stage", "device": "app-a", "peer": "temp-01", "stage": "active", "description": "既有订阅方保持 Active" },
-    { "kind": "events_rx", "op": ">=", "value": 5, "description": "既有订阅继续正常收数据" }
+    { "kind": "values_rx", "op": ">=", "value": 5, "description": "既有订阅继续正常收数据" }
   ]
 }
