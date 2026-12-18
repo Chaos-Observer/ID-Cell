@@ -40,6 +40,73 @@ static int unhex(const char *s, uint8_t *out, size_t cap)
     return (int)(n / 2);
 }
 
+
+/* 独立构造与 Rust 相同的示例，不能从待测字节解码后充当编码输入。 */
+static int descriptor_vector(const idcell_descriptor_golden_t *v)
+{
+    idcell_capability_t cap = {
+        .index = 47, .label = "room.dew_point",
+        .kind = IDCELL_KIND_STATE, .dir = IDCELL_DIR_R, .perm = IDCELL_PERM_P1,
+        .qty = IDCELL_QTY_TEMPERATURE, .unit = "Cel",
+        .accept_count = 1, .accept_units = {"Cel"}, .conv_class = IDCELL_CONV_T1,
+        .dtype = IDCELL_DTYPE_F64,
+        .range = {-40.0, 80.0}, .precision = 0.1,
+        .min_sync_ms = 100, .stale_ms = 500, .provenance = IDCELL_PROV_DERIVED
+    };
+    idcell_requirement_t req = {
+        .label = "room.display", .qty = IDCELL_QTY_TEMPERATURE, .unit = "Cel",
+        .accept_count = 1, .accept_units = {"Cel"}, .perm = IDCELL_PERM_P1,
+        .index = 0xFFFF, .want_ms = 100, .stale_ms = 500,
+        .range = {-20.0, 60.0}, .kind = IDCELL_KIND_STATE
+    };
+    uint8_t expected[1024], encoded[1024], outer[1030], digest[32], want_digest[32];
+    int n = unhex(v->hex, expected, sizeof expected), len;
+    uint16_t pos = 0;
+#define DESC_CHECK(expr) do { if (!(expr)) { \
+    printf("FAIL %s: %s\n", v->name, #expr); return 1; \
+} } while (0)
+    DESC_CHECK(n > 0 && v->view >= 0 && v->view <= 2);
+    strcpy(cap.purpose, v->purpose);
+    strcpy(req.purpose, v->purpose);
+    idcell_type_list_add(cap.accept_types, &cap.accept_type_count, IDCELL_DTYPE_F64, 0);
+    idcell_type_list_add(req.accept_types, &req.accept_type_count, IDCELL_DTYPE_F64, 0);
+    len = v->view == 0 ? idcell_public_desc_encode(&cap, encoded, sizeof encoded) :
+          v->view == 1 ? idcell_desc_encode(&cap, encoded, sizeof encoded) :
+                         idcell_req_encode(&req, encoded, sizeof encoded);
+    DESC_CHECK(len == n && memcmp(encoded, expected, (size_t)n) == 0);
+    if (v->view == 2) {
+        idcell_requirement_t decoded;
+        DESC_CHECK(idcell_req_decode(expected, (uint16_t)n, &decoded) == 0);
+        DESC_CHECK(!strcmp(decoded.purpose, v->purpose) &&
+                   !strcmp(decoded.label, req.label) && decoded.index == 0xFFFF);
+        len = idcell_req_encode(&decoded, encoded, sizeof encoded);
+        DESC_CHECK(len == n && memcmp(encoded, expected, (size_t)n) == 0);
+        DESC_CHECK(!v->digest[0]);
+    } else {
+        idcell_cap_store_t decoded;
+        DESC_CHECK((v->view == 0 ? idcell_public_desc_validate(expected, (uint16_t)n) :
+                    idcell_authorized_desc_validate(expected, (uint16_t)n)) == 0);
+        DESC_CHECK(idcell_desc_decode(expected, (uint16_t)n, &decoded) == 0);
+        DESC_CHECK(!strcmp(decoded.purpose, v->purpose) &&
+                   !strcmp(decoded.label, cap.label) &&
+                   !strcmp(decoded.unit, cap.unit) && decoded.qty == cap.qty &&
+                   decoded.dtype == cap.dtype && decoded.min_sync_ms == 100 &&
+                   decoded.stale_ms == 500 && decoded.accept_type_count == 1);
+        if (v->view == 1)
+            DESC_CHECK(decoded.range[0] == -40.0 && decoded.range[1] == 80.0 &&
+                       decoded.precision == 0.1 && decoded.perm == IDCELL_PERM_P1 &&
+                       decoded.provenance == IDCELL_PROV_DERIVED);
+        DESC_CHECK(idcell_tlv_put(outer, sizeof outer, &pos, 47, 0,
+                   IDCELL_TLV_CAP_DESC, expected, (uint16_t)n) == 0);
+        idcell_descriptor_digest(v->view == 0, outer, pos, digest);
+        DESC_CHECK(unhex(v->digest, want_digest, sizeof want_digest) == 32 &&
+                   memcmp(digest, want_digest, 32) == 0);
+    }
+    printf("PASS %s (%d B)\n", v->name, n);
+#undef DESC_CHECK
+    return 0;
+}
+
 int main(void)
 {
     int fail = 0;
@@ -76,5 +143,9 @@ int main(void)
         printf("PASS %s (%d B)\n", name, n);
     }
     printf("golden: %d 条向量，失败 %d\n", idcell_golden_count, fail);
+    for (int i = 0; i < idcell_descriptor_golden_count; i++)
+        fail += descriptor_vector(&idcell_descriptor_golden_vectors[i]);
+    printf("descriptor golden: %d vectors, total failures %d\n",
+           idcell_descriptor_golden_count, fail);
     return fail ? 1 : 0;
 }

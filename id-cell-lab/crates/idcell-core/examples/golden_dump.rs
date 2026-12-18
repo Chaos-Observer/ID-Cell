@@ -38,6 +38,21 @@ fn main() {
             "static const int idcell_golden_count = {};",
             golden::vectors().len()
         );
+        println!();
+        println!("/* view 0 = public capability, 1 = authorized capability, 2 = requirement. */");
+        println!("typedef struct {{ const char *name; int view; const char *purpose; const char *hex; const char *digest; }} idcell_descriptor_golden_t;");
+        println!("static const idcell_descriptor_golden_t idcell_descriptor_golden_vectors[] = {{");
+        for vector in golden::DESCRIPTOR_VECTORS {
+            let view = match vector.view {
+                golden::DescriptorView::Public => 0,
+                golden::DescriptorView::Authorized => 1,
+                golden::DescriptorView::Requirement => 2,
+            };
+            println!("    {{ \"{}\", {}, \"{}\", \"{}\", \"{}\" }},",
+                vector.name, view, vector.purpose, vector.hex, vector.digest);
+        }
+        println!("}};");
+        println!("static const int idcell_descriptor_golden_count = {};", golden::DESCRIPTOR_VECTORS.len());
         println!("#endif");
     }
 }
