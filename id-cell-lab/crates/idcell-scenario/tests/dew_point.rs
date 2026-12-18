@@ -173,3 +173,94 @@ fn matching_purpose_cannot_override_the_installation_object() {
     assert!(r.world.contract_of("display", "calculator").is_none());
     assert!(displayed(&r).is_none());
 }
+
+const REPLACEMENT: &str = include_str!("../../../scenarios/dew_point_replace.json");
+
+#[test]
+fn running_display_rebinds_and_ignores_a_delayed_read_from_the_old_provider() {
+    use idcell_core::{Frame, Tlv, encode_tlvs, ftype, tlv_type};
+    use idcell_engine::{Action, Stage};
+
+    let mut r = start(REPLACEMENT);
+    r.advance_to(1400).unwrap();
+    let display = r.world.device("display").unwrap();
+    let demand = display.reqs[0].encode();
+    let old = r.world.device("calculator").unwrap().did;
+    let new = r.world.device("replacement").unwrap().did;
+    assert_ne!(old, new);
+    assert_eq!(r.world.contract_of("display", "calculator").unwrap().index, 8);
+    let first = displayed(&r).unwrap();
+    assert!(!first.stale && (first.value - 16.693).abs() < 0.01);
+
+    // 保留旧设备实际生成的 READ 应答，等换机完成再投递。
+    let request = Frame::new(ftype::READ).route(display.did, old)
+        .with_payload(encode_tlvs(&[Tlv::new(
+            8, 0, tlv_type::INDEX, 8u16.to_be_bytes().to_vec(),
+        )]));
+    let delayed = r.world.device_mut("calculator").unwrap().on_frame(1400, request)
+        .into_iter().find_map(|action| match action {
+            Action::Send { frame, .. } if frame.frame_type == ftype::READ => Some(frame),
+            _ => None,
+        }).unwrap();
+
+    r.advance_to(4000).unwrap();
+    assert_eq!(r.world.stage_of("display", "calculator"), Some(Stage::Closed));
+    let display = r.world.device("display").unwrap();
+    let obsolete = display.received_from(Some(old), 8, 0).unwrap();
+    assert!(obsolete.stale);
+    let last = obsolete.received_ms;
+    assert!(display.active_sessions().next().is_none());
+
+    r.run_to_end().unwrap();
+    assert_eq!(r.world.stage_of("display", "replacement"), Some(Stage::Active));
+    let c = r.world.contract_of("display", "replacement").unwrap();
+    assert_eq!((c.index, c.sub), (47, 0));
+    let display = r.world.device_mut("display").unwrap();
+    assert_eq!(display.reqs[0].encode(), demand);
+    let fresh = display.received_from(Some(new), 47, 0).unwrap();
+    assert!(!fresh.stale && fresh.quality == 0 && fresh.prov == 2);
+    assert!(fresh.received_ms > 4200 && (fresh.value - 16.693).abs() < 0.01);
+    let timestamp = fresh.received_ms;
+    let reads = display.counters.reads_rx;
+    display.on_frame(15001, delayed);
+    assert_eq!(display.counters.reads_rx, reads);
+    let obsolete = display.received_from(Some(old), 8, 0).unwrap();
+    assert!(obsolete.stale && obsolete.received_ms == last);
+    let current = display.received_from(Some(new), 47, 0).unwrap();
+    assert!(!current.stale && current.received_ms == timestamp);
+}
+
+#[test]
+fn silent_partition_allows_replacement_only_after_link_timeout() {
+    let mut r = start(&REPLACEMENT.replace(
+        r#""kind": "power_off", "device": "calculator""#,
+        r#""kind": "partition", "a": "calculator", "b": "display""#,
+    ));
+    r.advance_to(4000).unwrap();
+    assert!(displayed(&r).unwrap().stale);
+    assert_eq!(r.world.device("display").unwrap().counters.session_timeouts, 0);
+    r.run_to_end().unwrap();
+    assert_eq!(r.world.device("display").unwrap().counters.session_timeouts, 1);
+    let new = r.world.device("replacement").unwrap().did;
+    let display = r.world.device("display").unwrap();
+    let fresh = display.received_from(Some(new), 47, 0).unwrap();
+    assert!(!fresh.stale && fresh.quality == 0 && fresh.received_ms > 4200);
+}
+
+#[test]
+fn replacement_in_a_different_room_cannot_restore_the_display() {
+    let mut scene = Scenario::parse(REPLACEMENT).unwrap();
+    let replacement = scene.devices.iter_mut().find(|d| d.name == "replacement").unwrap();
+    replacement.caps[0].measured_object = Some("other_room".into());
+    for input in &mut replacement.reqs {
+        input.measured_object = Some("other_room".into());
+    }
+    let mut r = ScenarioRunner::new(scene).unwrap();
+    r.run_to_end().unwrap();
+    let old = r.world.device("calculator").unwrap().did;
+    let display = r.world.device("display").unwrap();
+    assert!(display.received_from(Some(old), 8, 0).unwrap().stale);
+    assert!(r.world.contract_of("display", "replacement").is_none());
+    assert!(display.received_from(None, 47, 0).is_none());
+    assert!(display.active_sessions().next().is_none());
+}

@@ -31,7 +31,9 @@ C 水温读写示例采用内置的 `f64/Cel` 结构。电机示例在两端注�
 
 业务用途可用可选字段 `purpose` 明确区分。普通气温、露点和温度设定值即使同属 `temperature / Cel`，也不会满足指定了其他用途的需求。用途采用双方共享的稳定标识，按字节精确比较。省略需求用途时保持原有匹配条件。参阅[字段编码与迁移边界](id-cell-protocol-scope/id-cell-protocol-scope.html#purpose-field)。
 
-露点示例的房间对象仍由本地安装清单 `measured_object` 指定，计算公式由应用显式配置。替换验证是在两次独立启动中改变提供方 DID 和点号，尚未验证运行中热替换。带用途的描述符要求两端支持该扩展，冻结的 Python 模型尚未跟进。
+露点示例的房间对象仍由本地安装清单 `measured_object` 指定，计算公式由应用显式配置。[运行中换机场景](id-cell-lab/scenarios/dew_point_replace.json)让原计算节点在 1.5 秒时离线，预先登记的替代节点在 4.2 秒时上线。显示端保持原需求，自动从旧设备的 8/0 点转到新设备的 47/0 点。进入 `id-cell-lab` 运行 `cargo run --locked -p idcell-lab -- run scenarios/dew_point_replace.json --trace target/replace.jsonl` 查看发现、匹配和读数变化。
+
+带用途的描述符要求两端支持该扩展，冻结的 Python 模型尚未跟进。
 
 ## 第一次跑通
 

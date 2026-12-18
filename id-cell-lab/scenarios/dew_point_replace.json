@@ -1,0 +1,60 @@
+{
+  "name": "运行中更换露点计算设备，显示端重新发现并绑定不同点号",
+  "covers": ["FR-012"],
+  "duration_ms": 15000,
+  "seed": 42,
+  "link": { "delay_ms": 1, "media": "loopback", "t_link_min_ms": 1 },
+  "devices": [
+    {
+      "name": "air",
+      "caps": [{ "index": 2, "measured_object": "room", "purpose": "air_temperature", "qty": "temperature", "unit": "Cel", "range": [-40, 60] }, { "index": 5, "label": "未标用途的温度", "measured_object": "room", "qty": "temperature", "unit": "Cel", "range": [-40, 60] }, { "index": 4, "label": "室温设定值", "measured_object": "room", "purpose": "setpoint", "qty": "temperature", "unit": "Cel", "range": [-40, 60] }],
+      "values": [{ "index": 2, "base": 25, "amplitude": 0, "noise": 0 }]
+    },
+    {
+      "name": "battery",
+      "caps": [{ "index": 2, "measured_object": "battery", "purpose": "air_temperature", "qty": "temperature", "unit": "Cel", "range": [-40, 60] }],
+      "values": [{ "index": 2, "base": 42, "amplitude": 0, "noise": 0 }]
+    },
+    {
+      "name": "humidity",
+      "caps": [{ "index": 3, "measured_object": "room", "purpose": "relative_humidity", "qty": "ratio", "unit": "%", "range": [0, 100] }],
+      "values": [{ "index": 3, "base": 60, "amplitude": 0, "noise": 0 }]
+    },
+    {
+      "name": "calculator",
+      "did": "00000000-00000008",
+      "reqs": [
+        { "index": 2, "measured_object": "room", "purpose": "air_temperature", "qty": "temperature", "unit": "Cel", "range": [-40, 60], "want_ms": 100, "stale_ms": 300 },
+        { "index": 3, "measured_object": "room", "purpose": "relative_humidity", "qty": "ratio", "unit": "%", "range": [0, 100], "want_ms": 100, "stale_ms": 300 }
+      ],
+      "caps": [{ "index": 8, "label": "露点温度", "measured_object": "room", "purpose": "dew_point", "qty": "temperature", "unit": "Cel", "range": [-100, 60], "prov": 2 }],
+      "logic": [{ "kind": "dew_point", "sources": ["2.0", "3.0"], "output": "8.0" }]
+    },
+    {
+      "name": "replacement",
+      "did": "00000000-00000047",
+      "reqs": [
+        { "index": 2, "measured_object": "room", "purpose": "air_temperature", "qty": "temperature", "unit": "Cel", "range": [-40, 60], "want_ms": 100, "stale_ms": 300 },
+        { "index": 3, "measured_object": "room", "purpose": "relative_humidity", "qty": "ratio", "unit": "%", "range": [0, 100], "want_ms": 100, "stale_ms": 300 }
+      ],
+      "caps": [{ "index": 47, "label": "露点温度", "measured_object": "room", "purpose": "dew_point", "qty": "temperature", "unit": "Cel", "range": [-100, 60], "prov": 2 }],
+      "logic": [{ "kind": "dew_point", "sources": ["2.0", "3.0"], "output": "47.0" }]
+    },
+    {
+      "name": "display",
+      "reqs": [{ "measured_object": "room", "purpose": "dew_point", "qty": "temperature", "unit": "Cel", "range": [-40, 60], "want_ms": 100, "stale_ms": 300 }]
+    }
+  ],
+  "faults": [
+    { "at_ms": 0, "kind": "power_off", "device": "replacement" },
+    { "at_ms": 1500, "kind": "power_off", "device": "calculator" },
+    { "at_ms": 4200, "kind": "power_on", "device": "replacement" }
+  ],
+  "asserts": [
+    { "kind": "value_stale", "device": "display", "peer": "calculator", "index": 8, "op": "==", "value": 1 },
+    { "kind": "stage", "device": "display", "peer": "replacement", "stage": "active" },
+    { "kind": "value", "device": "display", "peer": "replacement", "index": 47, "op": "==", "value": 16.693, "tolerance": 0.01 },
+    { "kind": "value_stale", "device": "display", "peer": "replacement", "index": 47, "op": "==", "value": 0 },
+    { "kind": "value_prov", "device": "display", "peer": "replacement", "index": 47, "op": "==", "value": 2 }
+  ]
+}

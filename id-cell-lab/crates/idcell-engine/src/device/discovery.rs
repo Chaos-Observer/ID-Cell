@@ -78,7 +78,8 @@ impl Device {
         // 断链重连：向曾经绑定的提供者定向探询，并携带旧 binding_id/desc_version，
         // 让双方复用公共描述缓存、跳过重复拉取（FR-028）。旧 session_id 只作校验。
         // 仍有候选从未建立会话时，不能让旧设备的定向重连占用所有发现机会。
-        let needs_broadcast = self.rules.iter().any(|rule| {
+        // 在原退避节奏内交替定向重连与广播，旧设备永久离线时也能发现替代者。
+        let needs_broadcast = self.discover_attempt % 2 == 0 || self.rules.iter().any(|rule| {
             rule.source_peers.iter().any(|peer| !self.sessions.contains_key(peer))
         });
         let resume = self.sessions.iter().find_map(|(peer, s)| {

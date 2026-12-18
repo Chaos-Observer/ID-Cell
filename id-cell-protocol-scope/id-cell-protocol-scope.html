@@ -5096,7 +5096,7 @@ flowchart TB
 <h4 id="derived-capability">计算节点同时注册需求和能力</h4>
 <p><a href="../id-cell-lab/scenarios/dew_point.json">露点仿真</a>中，节点以 <code>air_temperature</code> 和 <code>relative_humidity</code> 声明房间气温和相对湿度两项输入需求，注册 <code>purpose=dew_point</code> 的只读状态点 8/0，使用 <code>prov=2</code> 标记推导值。协议负责匹配和协商，节点在本地执行 <code>dew_point</code> 规则。显示端按 <code>measured_object=room</code>、<code>purpose=dew_point</code>、量种与单位请求结果，省略提供方身份和点号，绑定后按协商地址读取。房间内普通温度、设定值和未标用途点均不能匹配。此规则属于 Rust 仿真示例，算法由应用显式配置。</p>
 <p>示例采用水面 Magnus 近似。温度范围为 −40 至 60 °C，相对湿度须大于 0 且不超过 100%。两路输入都需要唯一来源、有效契约和 GOOD 质量。本例要求输入在 300 ms 保鲜期内，本地接收时刻相差不超过 100 ms。该时间差描述接收先后，无法证明传感器同步采样。</p>
-<p>输入缺失、过期或异常时，计算节点暂停返回露点，显示端保留旧值并标为过期。输入恢复后重新计算，即使结果相同也恢复提供。参见<a href="../id-cell-lab/crates/idcell-scenario/tests/dew_point.rs">时序与边界测试</a>。测试还在两次独立启动中改变提供方 DID、名称和输出点号，并核对显示端需求编码不变。运行中热替换尚未验证。</p>
+<p>输入缺失、过期或异常时，计算节点暂停返回露点，显示端保留旧值并标为过期。输入恢复后重新计算，即使结果相同也恢复提供。参见<a href="../id-cell-lab/crates/idcell-scenario/tests/dew_point.rs">时序与边界测试</a>。测试还在两次独立启动中改变提供方 DID、名称和输出点号，并核对显示端需求编码不变。<a href="../id-cell-lab/scenarios/dew_point_replace.json">运行中换机示例</a>在同一次 Rust 仿真中让显示端从原设备的 8/0 点切换到另一台设备的 47/0 点。两台计算设备均预先登记在本地安装清单中。</p>
 
 <h4 id="capability-events">变化上报与命令时序</h4>
 <p><a href="../id-cell-lab/scenarios/capability_event.json">变化上报示例</a>用 <code>trigger=1</code> 在 Rust 仿真中观察 25 → 30 → 25 °C 三次上报，稳定期不重复。单点仿真另行断言稳定期收到至少 10 个 READ 响应且实时 EVENT 为零。完整事件去重仍需独立验证。</p>

@@ -37,7 +37,7 @@
 
 `purpose` 进入线上公开描述、授权描述及其摘要。需求指定用途时，能力必须提供相同标识，显式点号仍作为附加约束。用途不根据显示名称推断，也不自动做近义词映射。双方共享词表，语法有效的扩展标识可由应用约定。`measured_object` 继续保留为 Rust 仿真的本地安装信息，尚无对应线上字段。
 
-[替换测试](id-cell-lab/crates/idcell-scenario/tests/dew_point.rs)在独立启动中更换提供方 DID、名称和输出点号，逐字节核对显示端需求保持原样。运行中热替换尚未验证。当前帧版本仍为 v0.11，省略用途保持旧编码字节。启用用途需要两端支持该描述符扩展，旧严格校验器可能拒绝，冻结的 Python 模型尚未实现。字段长度、编码位置和拒绝规则见[协议用途字段](id-cell-protocol-scope/id-cell-protocol-scope.html#purpose-field)。
+[替换测试](id-cell-lab/crates/idcell-scenario/tests/dew_point.rs)在独立启动中更换提供方 DID、名称和输出点号，逐字节核对显示端需求保持原样。[运行中换机](id-cell-lab/scenarios/dew_point_replace.json)使用同一显示端持续运行。Rust 仿真在收到离线通知或心跳超时后关闭旧会话，按原退避节奏交替尝试定向重连与广播发现。定向请求只发给原设备，广播不携带旧绑定信息。替换设备需在仿真安装清单中登记。当前帧版本仍为 v0.11，省略用途保持旧编码字节。启用用途需要两端支持该描述符扩展，旧严格校验器可能拒绝，冻结的 Python 模型尚未实现。字段长度、编码位置和拒绝规则见[协议用途字段](id-cell-protocol-scope/id-cell-protocol-scope.html#purpose-field)。
 
 **迁移旧场景**。只检查 `caps` 和 `reqs` 中的类别，保留故障注入和断言的字符串 `kind`。读写设定值用 `kind=0, dir=3`，只在水温变化时发 EVENT 用 `kind=0, dir=1, trigger=1`。独立事件用 `kind=1`。命令点用 `kind=2, dir=2`，对应需求也填 `kind=2`。状态和事件匹配要求点可读，命令匹配要求点可写。WRITE 更新状态，CMD 通过 ACK 和 DONE 分别报告受理与完成。
 
