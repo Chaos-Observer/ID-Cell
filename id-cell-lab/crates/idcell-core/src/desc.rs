@@ -3,6 +3,24 @@
 use crate::consts::{cap_field, req_field};
 use crate::tlv::{decode_tlvs, Tlv, TlvError, TlvWriter};
 
+/// 用途 ID 按字节精确比较，允许应用共享词表中的扩展标识。
+pub fn valid_purpose(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 48 && value.bytes().all(|b|
+        b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+fn decode_purpose(tlvs: &[Tlv], typ: u8) -> Result<Option<String>, TlvError> {
+    let mut found = None;
+    for t in tlvs.iter().filter(|t| t.typ == typ) {
+        let value = t.as_str().ok_or(TlvError::InvalidValue)?;
+        if found.is_some() || t.idx != 0 || t.sub != 0 || !valid_purpose(value) {
+            return Err(TlvError::InvalidValue);
+        }
+        found = Some(value.to_owned());
+    }
+    Ok(found)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TypePair {
     pub dtype: u8,
@@ -24,6 +42,8 @@ pub struct Capability {
     pub index: u16,
     pub sub: u8,
     pub label: String,
+    /// 稳定业务语义 ID，不用于显示。
+    pub purpose: Option<String>,
     /// 0=state 1=event 2=command
     pub kind: u8,
     /// 1=r 2=w 3=rw
@@ -58,6 +78,7 @@ impl Default for Capability {
             index: 1,
             sub: 0,
             label: String::new(),
+            purpose: None,
             kind: 0,
             dir: 1,
             perm: 0,
@@ -101,6 +122,7 @@ impl Capability {
     fn write_public(&self) -> TlvWriter {
         let mut w = TlvWriter::new();
         w.field_str(cap_field::LABEL, &self.label);
+        if let Some(purpose) = &self.purpose { w.field_str(cap_field::PURPOSE, purpose); }
         w.field_u8(cap_field::KIND, self.kind);
         w.field_u8(cap_field::DIR, self.dir);
         w.field_u8(cap_field::DIM, self.qty);
@@ -130,6 +152,7 @@ impl Capability {
     pub fn encode_full(&self) -> Vec<u8> {
         let mut w = TlvWriter::new();
         w.field_str(cap_field::LABEL, &self.label);
+        if let Some(purpose) = &self.purpose { w.field_str(cap_field::PURPOSE, purpose); }
         w.field_u8(cap_field::KIND, self.kind);
         w.field_u8(cap_field::DIR, self.dir);
         w.field_u8(cap_field::PERM, self.perm);
@@ -165,7 +188,9 @@ impl Capability {
 
     pub fn decode(bytes: &[u8]) -> Result<Capability, TlvError> {
         let tlvs = decode_tlvs(bytes)?;
+        let purpose = decode_purpose(&tlvs, cap_field::PURPOSE)?;
         let mut c = Capability {
+            purpose,
             accept_units: Vec::new(),
             accept_types: Vec::new(),
             deps: Vec::new(),
@@ -230,6 +255,8 @@ impl Capability {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Requirement {
     pub label: String,
+    /// 可选精确匹配的业务语义 ID。
+    pub purpose: Option<String>,
     pub qty: u8,
     pub unit: String,
     pub accept_units: Vec<String>,
@@ -246,6 +273,7 @@ impl Default for Requirement {
     fn default() -> Self {
         Requirement {
             label: String::new(),
+            purpose: None,
             qty: 0,
             unit: String::new(),
             accept_units: Vec::new(),
@@ -264,6 +292,7 @@ impl Requirement {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = TlvWriter::new();
         w.field_str(req_field::LABEL, &self.label);
+        if let Some(purpose) = &self.purpose { w.field_str(req_field::PURPOSE, purpose); }
         w.field_u8(req_field::DIM, self.qty);
         w.field_str(req_field::UNIT, &self.unit);
         for u in &self.accept_units {
@@ -284,7 +313,9 @@ impl Requirement {
 
     pub fn decode(bytes: &[u8]) -> Result<Requirement, TlvError> {
         let tlvs: Vec<Tlv> = decode_tlvs(bytes)?;
+        let purpose = decode_purpose(&tlvs, req_field::PURPOSE)?;
         let mut r = Requirement {
+            purpose,
             accept_units: Vec::new(),
             accept_types: Vec::new(),
             range: (f64::MIN, f64::MAX),
@@ -335,7 +366,7 @@ impl Requirement {
     }
 }
 
-/// 匹配判定：量种/单位/读写方向/权限/量程/值类型全部满足才算候选。
+/// 匹配判定：指定点号/量种/单位/读写方向/权限/量程/值类型全部满足才算候选。
 pub fn matches(requirement: &Requirement, cap: &Capability) -> Result<(), crate::errors::ErrCode> {
     matches_impl(requirement, cap, true)
 }
@@ -379,6 +410,21 @@ pub fn constraint_misses(
 ) -> Vec<ConstraintMiss> {
     use crate::errors::ErrCode;
     let mut out = Vec::new();
+    if let Some(index) = requirement.index {
+        if index != crate::consts::INDEX_ANY && index != cap.index {
+            out.push(ConstraintMiss {
+                field: "index",
+                current: cap.index.to_string(),
+                required: index.to_string(),
+                code: ErrCode::NoMatch,
+            });
+        }
+    }
+    if let Some(required) = &requirement.purpose {
+        if cap.purpose.as_ref() != Some(required) {
+            out.push(ConstraintMiss { field: "purpose", current: cap.purpose.clone().unwrap_or_default(), required: required.clone(), code: ErrCode::NoMatch });
+        }
+    }
     if requirement.qty != cap.qty {
         out.push(ConstraintMiss {
             field: "qty",
@@ -387,11 +433,20 @@ pub fn constraint_misses(
             code: ErrCode::NoMatch,
         });
     }
-    if !cap.readable() {
+    if requirement.kind != cap.kind {
+        out.push(ConstraintMiss {
+            field: "kind",
+            current: cap.kind.to_string(),
+            required: requirement.kind.to_string(),
+            code: ErrCode::NoMatch,
+        });
+    }
+    let command = requirement.kind == crate::consts::kind::COMMAND;
+    if (command && !cap.writable()) || (!command && !cap.readable()) {
         out.push(ConstraintMiss {
             field: "dir",
             current: format!("{}", cap.dir),
-            required: "readable".into(),
+            required: if command { "writable" } else { "readable" }.into(),
             code: ErrCode::NoMatch,
         });
     }
@@ -605,6 +660,28 @@ mod tests {
     }
 
     #[test]
+    fn index_constraint_survives_descriptor_roundtrip() {
+        let cap = Capability::default();
+        for index in [None, Some(crate::consts::INDEX_ANY), Some(cap.index), Some(0)] {
+            let req = Requirement { index, ..Default::default() };
+            let decoded = Requirement::decode(&req.encode()).unwrap();
+            for r in [&req, &decoded] {
+                if index == Some(0) {
+                    let misses = constraint_misses(r, &cap, true);
+                    assert_eq!(misses.len(), 1);
+                    assert_eq!(misses[0].field, "index");
+                    assert_eq!(misses[0].current, "1");
+                    assert_eq!(misses[0].required, "0");
+                    assert_eq!(matches_public(r, &cap), Err(crate::ErrCode::NoMatch));
+                } else {
+                    assert!(matches_public(r, &cap).is_ok());
+                    assert!(matches(r, &cap).is_ok());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn requirement_roundtrip() {
         let req = Requirement {
             label: "力".into(),
@@ -621,4 +698,47 @@ mod tests {
         assert_eq!(back.want_ms, 20);
         assert_eq!(back.range, (-50.0, 50.0));
     }
+    #[test]
+    fn purpose_roundtrips_and_is_a_hard_constraint_in_both_views() {
+        let mut cap = Capability { purpose: Some("dew_point".into()), ..Default::default() };
+        let req = Requirement { purpose: Some("dew_point".into()), ..Default::default() };
+        let req = Requirement::decode(&req.encode()).unwrap();
+        for encode in [Capability::encode_public, Capability::encode_full] {
+            let decoded = Capability::decode(&encode(&cap)).unwrap();
+            assert_eq!(decoded.purpose, cap.purpose);
+            assert!(matches_public(&req, &decoded).is_ok());
+            assert!(matches(&req, &decoded).is_ok());
+        }
+        for purpose in [None, Some("air_temperature".into()), Some("setpoint".into())] {
+            cap.purpose = purpose;
+            for public in [true, false] {
+                let misses = constraint_misses(&req, &cap, public);
+                assert_eq!(misses.len(), 1);
+                assert_eq!(misses[0].field, "purpose");
+            }
+            assert!(matches(&Requirement::default(), &cap).is_ok());
+        }
+    }
+
+    #[test]
+    fn malformed_or_repeated_purpose_is_rejected_in_both_descriptors() {
+        for typ in [cap_field::PURPOSE, req_field::PURPOSE] {
+            let rejected = |items: Vec<Tlv>| {
+                let bytes = crate::tlv::encode_tlvs(&items);
+                let bad = if typ == cap_field::PURPOSE {
+                    Capability::decode(&bytes).is_err()
+                } else { Requirement::decode(&bytes).is_err() };
+                assert!(bad);
+            };
+            for value in [vec![], b"dew point".to_vec(), b"DewPoint".to_vec(),
+                          vec![b'a'; 49], vec![255], b"dew_point\0".to_vec()] {
+                rejected(vec![Tlv::new(0, 0, typ, value)]);
+            }
+            let field = Tlv::new(0, 0, typ, b"dew_point".to_vec());
+            rejected(vec![field.clone(), field]);
+            rejected(vec![Tlv::new(1, 0, typ, b"dew_point".to_vec())]);
+        }
+        assert!(valid_purpose("vendor.custom_value-2"));
+    }
+
 }

@@ -232,6 +232,8 @@ pub mod cap_field {
     pub const SCALE: u8 = 0x56;
     pub const ACCEPT_T: u8 = 0x57;
     pub const SCHEMA: u8 = 0x58;
+    /// 稳定的业务语义标识，进入公共描述和匹配。
+    pub const PURPOSE: u8 = 0x59;
 }
 
 pub mod req_field {
@@ -247,6 +249,8 @@ pub mod req_field {
     pub const KIND: u8 = 0x69;
     pub const ACCEPT_T: u8 = 0x6A;
     pub const SCHEMA: u8 = 0x6B;
+    /// 与能力 purpose 精确匹配的业务语义标识。
+    pub const PURPOSE: u8 = 0x6C;
 }
 
 pub mod err_field {
@@ -441,6 +445,13 @@ pub mod quality {
     pub const GOOD: u8 = 0;
     pub const UNCERTAIN: u8 = 1;
     pub const BAD: u8 = 2;
+}
+
+/// 能力语义，与 C 的 idcell_kind_t 一致。读写方向由 dir 单独表示。
+pub mod kind {
+    pub const STATE: u8 = 0;
+    pub const EVENT: u8 = 1;
+    pub const COMMAND: u8 = 2;
 }
 
 // 触发类型

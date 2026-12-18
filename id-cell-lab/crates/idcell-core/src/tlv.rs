@@ -64,6 +64,7 @@ impl Tlv {
 pub enum TlvError {
     Truncated,
     TooLarge,
+    InvalidValue,
 }
 
 #[derive(Debug, Clone, Default)]
