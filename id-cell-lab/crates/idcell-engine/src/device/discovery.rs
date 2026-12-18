@@ -479,7 +479,7 @@ impl Device {
                 }
                 let mut reasons = Vec::new();
                 if let Some(expected) = wrong_object {
-                    let current = actual.map(|s| s.as_str()).unwrap_or("未登记");
+                    let current = actual.map(|s| s.as_str()).unwrap_or("本地清单无匹配记录");
                     reasons.push(format!("measured_object 当前 {current}，要求 {expected}"));
                 }
                 for miss in misses {

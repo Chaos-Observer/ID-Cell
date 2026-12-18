@@ -487,7 +487,22 @@ fn object_mismatch_identifies_the_required_installation() {
     r.advance_to(1499).unwrap();
     assert!(r.world.trace.entries().iter().any(|e| {
         e.kind == "match_rejected" && e.to == "ambient-sensor"
-            && e.detail.contains("measured_object 当前 未登记，要求 battery-01")
+            && e.detail.contains("measured_object 当前 本地清单无匹配记录，要求 battery-01")
     }));
     assert!(r.world.contract_of("monitor", "ambient-sensor").is_none());
+}
+
+#[test]
+fn limiting_rejection_details_does_not_hide_a_later_valid_point() {
+    let mut scene = Scenario::parse(TEMPERATURES).unwrap();
+    let caps = &mut scene.devices[0].caps;
+    for index in 3..=10 {
+        let mut point = caps[0].clone();
+        point.index = index;
+        caps.insert(1, point);
+    }
+    let mut r = ScenarioRunner::new(scene).unwrap();
+    r.run_to_end().unwrap();
+    assert_eq!(binding(&r, "monitor", "thermometer").index, 2);
+    assert!(r.world.trace.entries().iter().any(|e| e.kind == "match_rejected_more" && e.detail.contains("另有 1 组")));
 }
