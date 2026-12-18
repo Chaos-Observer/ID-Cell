@@ -1,0 +1,36 @@
+{
+  "name": "同号温度来自两台设备，电池离线时环境温度仍有效",
+  "duration_ms": 2050,
+  "seed": 42,
+  "require_link": false,
+  "link": { "delay_ms": 1, "media": "loopback", "t_link_min_ms": 1 },
+  "devices": [
+    {
+      "name": "battery",
+      "caps": [{ "index": 2, "measured_object": "battery", "qty": "temperature", "unit": "C", "range": [-50, 100], "t_prod_ms": 20 }],
+      "values": [{ "index": 2, "base": 42, "amplitude": 0, "noise": 0 }]
+    },
+    {
+      "name": "ambient",
+      "caps": [{ "index": 2, "measured_object": "ambient", "qty": "temperature", "unit": "C", "range": [-50, 100], "t_prod_ms": 20 }],
+      "values": [{ "index": 2, "base": 22, "amplitude": 0, "noise": 0 }]
+    },
+    {
+      "name": "monitor",
+      "reqs": [
+        { "index": 2, "measured_object": "battery", "qty": "temperature", "unit": "C", "range": [-30, 90], "want_ms": 100, "stale_ms": 300 },
+        { "index": 2, "measured_object": "ambient", "qty": "temperature", "unit": "C", "range": [-30, 90], "want_ms": 200, "stale_ms": 1500 }
+      ]
+    }
+  ],
+  "faults": [
+    { "at_ms": 1850, "kind": "stop_publish", "device": "ambient" },
+    { "at_ms": 2000, "kind": "power_off", "device": "battery" }
+  ],
+  "asserts": [
+    { "kind": "value", "device": "monitor", "peer": "battery", "index": 2, "op": "==", "value": 42 },
+    { "kind": "value", "device": "monitor", "peer": "ambient", "index": 2, "op": "==", "value": 22 },
+    { "kind": "value_stale", "device": "monitor", "peer": "battery", "index": 2, "op": "==", "value": 1 },
+    { "kind": "value_stale", "device": "monitor", "peer": "ambient", "index": 2, "op": "==", "value": 0 }
+  ]
+}

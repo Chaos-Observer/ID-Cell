@@ -1,0 +1,48 @@
+{
+  "name": "电池测温越界、停止加热和替换探头接管",
+  "duration_ms": 5500,
+  "seed": 42,
+  "require_link": false,
+  "link": { "delay_ms": 1, "media": "loopback", "t_link_min_ms": 1 },
+  "devices": [
+    {
+      "name": "ambient",
+      "caps": [{ "index": 2, "measured_object": "room", "qty": "temperature", "unit": "C", "range": [-50, 150], "t_prod_ms": 20 }],
+      "values": [{ "index": 2, "base": 18 }]
+    },
+    {
+      "name": "main",
+      "caps": [{ "index": 2, "measured_object": "pack", "qty": "temperature", "unit": "C", "range": [-50, 150], "t_prod_ms": 20 }],
+      "values": [{ "index": 2, "base": 22 }]
+    },
+    {
+      "name": "backup",
+      "caps": [{ "index": 2, "measured_object": "pack", "qty": "temperature", "unit": "C", "range": [-50, 150], "t_prod_ms": 20 }],
+      "values": [{ "index": 2, "base": 32 }]
+    },
+    {
+      "name": "replacement",
+      "caps": [{ "index": 2, "measured_object": "pack", "qty": "temperature", "unit": "C", "range": [-50, 150], "t_prod_ms": 20 }],
+      "values": [{ "index": 2, "base": 24 }]
+    },
+    {
+      "name": "heater",
+      "caps": [{ "index": 8, "label": "加热功率", "qty": "ratio", "unit": "%", "dir": 3, "invertible": true, "range": [0, 100], "target_timeout_ms": 450, "fail_action": 2 }],
+      "reqs": [{ "index": 2, "measured_object": "pack", "qty": "temperature", "unit": "C", "range": [-30, 90], "want_ms": 100, "stale_ms": 300 }],
+      "logic": [
+        { "name": "温控", "kind": "threshold", "input": "2.0", "source_object": "pack", "input_range": [-30, 90], "op": "<", "threshold": 30, "on": 60, "off": 20, "output": "8.0", "recover_ms": 500 }
+      ]
+    }
+  ],
+  "faults": [
+    { "at_ms": 0, "kind": "power_off", "device": "replacement" },
+    { "at_ms": 1500, "kind": "sensor_fault", "device": "main", "index": 2, "mode": 4, "value": 100 },
+    { "at_ms": 2300, "kind": "power_off", "device": "backup" },
+    { "at_ms": 3000, "kind": "power_on", "device": "replacement" }
+  ],
+  "asserts": [
+    { "kind": "fail_safe_actions", "op": "==", "value": 1 },
+    { "kind": "point", "device": "heater", "index": 8, "op": "==", "value": 60 },
+    { "kind": "stage", "device": "heater", "peer": "replacement", "stage": "active" }
+  ]
+}

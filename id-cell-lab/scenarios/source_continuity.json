@@ -1,0 +1,35 @@
+{
+  "name": "主备温度相差 6 °C，限制回切偏差和派生值变化速率",
+  "duration_ms": 4300,
+  "seed": 42,
+  "require_link": false,
+  "link": { "delay_ms": 1, "media": "loopback", "t_link_min_ms": 1 },
+  "devices": [
+    {
+      "name": "main",
+      "caps": [{ "index": 2, "measured_object": "pack", "qty": "temperature", "unit": "C", "range": [-50, 100], "t_prod_ms": 20 }],
+      "values": [{ "index": 2, "base": 42, "amplitude": 0, "noise": 0 }]
+    },
+    {
+      "name": "backup",
+      "caps": [{ "index": 2, "measured_object": "pack", "qty": "temperature", "unit": "C", "range": [-50, 100], "t_prod_ms": 20 }],
+      "values": [{ "index": 2, "base": 36, "amplitude": 0, "noise": 0 }]
+    },
+    {
+      "name": "monitor",
+      "caps": [{ "index": 8, "label": "选用温度", "qty": "temperature", "unit": "C", "range": [-50, 100] }],
+      "reqs": [{ "index": 2, "measured_object": "pack", "qty": "temperature", "unit": "C", "range": [-30, 90], "want_ms": 100, "stale_ms": 300 }],
+      "logic": [
+        { "name": "温度选源", "kind": "aggregate", "agg": "avg", "input": "2.0", "source_peers": ["main", "backup"], "recover_ms": 500, "max_return_delta": 2, "max_output_rate": 10, "output": "8.0" }
+      ]
+    }
+  ],
+  "faults": [
+    { "at_ms": 1500, "kind": "stop_publish", "device": "main" },
+    { "at_ms": 2700, "kind": "resume_publish", "device": "main" }
+  ],
+  "asserts": [
+    { "kind": "point", "device": "monitor", "index": 8, "op": "==", "value": 36, "description": "偏差超限时继续使用备用探头" },
+    { "kind": "logic", "op": ">=", "value": 7, "description": "输出逐次下降到备用读数" }
+  ]
+}
