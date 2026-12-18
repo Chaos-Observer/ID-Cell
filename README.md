@@ -33,6 +33,19 @@ C 水温读写示例采用内置的 `f64/Cel` 结构。电机示例在两端注�
 
 露点示例的房间对象仍由本地安装清单 `measured_object` 指定，计算公式由应用显式配置。[运行中换机场景](id-cell-lab/scenarios/dew_point_replace.json)让原计算节点在 1.5 秒时离线，预先登记的替代节点在 4.2 秒时上线。显示端保持原需求，自动从旧设备的 8/0 点转到新设备的 47/0 点。进入 `id-cell-lab` 运行 `cargo run --locked -p idcell-lab -- run scenarios/dew_point_replace.json --trace target/replace.jsonl` 查看发现、匹配和读数变化。
 
+在 `id-cell-lab` 运行 `cargo run --locked -q -p idcell-scenario --example replacement_timing`，可复现[换机等待时间实验](id-cell-lab/crates/idcell-scenario/examples/replacement_timing.rs)并输出 CSV。沿用上述场景的 1 ms 回环链路和种子 42，改变替代设备的上电时刻。两列等待时间都从新设备上电算起，按仿真毫秒观测。
+
+| 上电时刻（ms） | 等待显示端绑定（ms） | 等待首个有效露点（ms） |
+| ---: | ---: | ---: |
+| 1600 | 984 | 989 |
+| 2400 | 184 | 189 |
+| 2700 | 6313 | 6318 |
+| 4200 | 4813 | 4818 |
+| 8000 | 1013 | 1018 |
+| 9200 | 16104 | 16109 |
+
+有效读数须来自已绑定的新设备 47/0 点，质量正常、未过期、来源为推导，且与 16.693 °C 的偏差不超过 0.01 °C。实验还检查旧设备断电前的读数有效、恢复时旧读数已过期。每组最多观察 20 秒，超时标记为 `timeout`，缺失的时间留空，批次返回失败。表中六次观测用于比较上电时机对恢复速度的影响，不能据此推断实机时限。
+
 带用途的描述符要求两端支持该扩展，冻结的 Python 模型尚未跟进。
 
 ## 第一次跑通
