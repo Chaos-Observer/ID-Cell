@@ -9,66 +9,52 @@
 
 mod server;
 
-use idcell_engine::World;
-use idcell_scenario::{apply_fault, Scenario};
+use idcell_scenario::{Scenario, ScenarioRunner};
 use std::process::ExitCode;
 
-/// 面板与定时线程共享的仿真状态。
+/// 面板只管理交互状态，时间线由场景层维护。
 pub struct Sim {
-    pub world: World,
-    pub scenario: Scenario,
-    /// 当前场景的原始 JSON（画布编辑器用于恢复拓扑）。
-    pub scenario_json: String,
-    pub paused: bool,
-    pub speed: f64,
-    /// 下一条待自动注入的定时故障（按 at_ms 升序）。
-    next_fault: usize,
+    runner: ScenarioRunner,
+    scenario_json: String,
+    paused: bool,
+    speed: f64,
+    run_error: Option<String>,
 }
 
 impl Sim {
-    pub fn new(scenario: Scenario, scenario_json: String, speed: f64) -> Sim {
-        let world = scenario.build_world();
-        Sim {
-            world,
-            scenario,
+    fn new(scenario: Scenario, scenario_json: String, speed: f64) -> Result<Self, String> {
+        Ok(Self {
+            runner: ScenarioRunner::new(scenario)?,
             scenario_json,
             paused: false,
             speed,
-            next_fault: 0,
-        }
+            run_error: None,
+        })
     }
 
-    /// 画布编辑器应用新拓扑：整体替换场景并回到 0 时刻。
-    pub fn apply_scenario(&mut self, scenario: Scenario, scenario_json: String) {
-        self.scenario = scenario;
-        self.scenario_json = scenario_json;
-        self.reset();
+    fn advance(&mut self, step_ms: u64) -> Result<(), String> {
+        let target = self.runner.world.now_ms.saturating_add(step_ms);
+        let result = self.runner.advance_to(target);
+        self.record_result(result)
     }
 
-    /// 推进 `step_ms`，期间按时间线自动注入故障。
-    pub fn advance(&mut self, step_ms: u64) {
-        if self.world.finished {
-            return;
-        }
-        let target = (self.world.now_ms + step_ms).min(self.scenario.duration_ms);
-        while self.next_fault < self.scenario.faults.len() {
-            let f = self.scenario.faults[self.next_fault].clone();
-            if f.at_ms > target {
-                break;
-            }
-            self.world.advance_to(f.at_ms);
-            apply_fault(&mut self.world, &f).ok();
-            self.next_fault += 1;
-        }
-        self.world.advance_to(target);
-        if self.world.now_ms >= self.scenario.duration_ms {
-            self.world.finished = true;
-        }
+    fn step(&mut self) -> Result<(), String> {
+        self.paused = true;
+        let result = self.runner.step_event();
+        self.record_result(result)
     }
 
-    pub fn reset(&mut self) {
-        self.world = self.scenario.build_world();
-        self.next_fault = 0;
+    fn record_result(&mut self, result: Result<(), String>) -> Result<(), String> {
+        if result.is_err() {
+            self.paused = true;
+        }
+        self.run_error = result.as_ref().err().cloned();
+        result
+    }
+
+    fn reset(&mut self) {
+        self.runner.reset();
+        self.run_error = None;
         self.paused = false;
     }
 }
@@ -332,8 +318,6 @@ fn cmd_serve(args: &[String]) -> Result<bool, String> {
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("读取场景 {path} 失败：{e}"))?;
     let scenario = Scenario::parse(&text)?;
-    // 画布/服务端同样先校验：物理上不成立的拓扑不允许启动。
-    scenario.validate().check()?;
     server::serve(scenario, text, port, speed)?;
     Ok(true)
 }

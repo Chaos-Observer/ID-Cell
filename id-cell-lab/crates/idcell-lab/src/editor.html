@@ -327,6 +327,11 @@
     #editor { grid-template-columns: 48px 176px minmax(0, 1fr) 300px; }
     #editor.mon-open { grid-template-rows: minmax(0, 1fr) minmax(190px, 40vh); }
   }
+  #run-error {
+    position: fixed; top: 68px; left: 50%; transform: translateX(-50%); z-index: 100;
+    max-width: min(760px, 92vw); padding: 10px 15px; border: 1px solid var(--warn);
+    border-radius: 8px; background: #221e19; color: var(--warn); overflow-wrap: anywhere;
+  }
 </style>
 </head>
 <body>
@@ -358,6 +363,7 @@
   <button id="btn-monitor">监控</button>
   <input type="file" id="file" accept=".json,application/json" style="display:none">
 </header>
+<div id="run-error" role="alert" hidden></div>
 
 <div id="editor">
   <nav id="rail">
@@ -437,19 +443,10 @@ const QTY_NAMES = [
   "magflux", "magdens", "datacount"
 ];
 
-const MEDIA_PRESETS = {
-  loopback: { label: "本机回环", class: "local", delay_ms: 0, jitter_ms: 0, mtu: 0, uplink_kbps: 0, downlink_kbps: 0, t_link_min_ms: 0, topology: "p2p", host_proxy: false, segment: false },
-  ipc:      { label: "进程间 IPC", class: "local", delay_ms: 0, jitter_ms: 0, mtu: 0, uplink_kbps: 0, downlink_kbps: 0, t_link_min_ms: 0, topology: "p2p", host_proxy: false, segment: false },
-  uart:     { label: "串口 UART", class: "serial", delay_ms: 2, jitter_ms: 0, mtu: 512, uplink_kbps: 115, downlink_kbps: 115, t_link_min_ms: 5, topology: "p2p", host_proxy: false, segment: false, baud: 115200 },
-  rs485:    { label: "RS-485 总线", class: "serial", delay_ms: 3, jitter_ms: 0, mtu: 512, uplink_kbps: 115, downlink_kbps: 115, t_link_min_ms: 5, topology: "multi_drop", host_proxy: false, segment: false, baud: 115200, turnaround_ms: 1, inter_frame_ms: 1, echo: true },
-  can:      { label: "CAN 总线", class: "bus", delay_ms: 2, jitter_ms: 0, mtu: 8, uplink_kbps: 500, downlink_kbps: 500, t_link_min_ms: 2, topology: "multi_master", host_proxy: false, segment: true, baud: 500000 },
-  usb:      { label: "USB", class: "bus", delay_ms: 1, jitter_ms: 0, mtu: 1024, uplink_kbps: 12000, downlink_kbps: 12000, t_link_min_ms: 1, topology: "p2p", host_proxy: true, segment: false },
-  ethernet: { label: "以太网", class: "lan", delay_ms: 1, jitter_ms: 0, mtu: 1500, uplink_kbps: 0, downlink_kbps: 0, t_link_min_ms: 1, topology: "switched", host_proxy: false, segment: false },
-  wifi:     { label: "Wi-Fi", class: "wireless", delay_ms: 8, jitter_ms: 6, mtu: 1400, uplink_kbps: 2000, downlink_kbps: 2000, t_link_min_ms: 10, topology: "star_host_proxy", host_proxy: false, segment: false },
-  ble:      { label: "蓝牙 BLE", class: "wireless", delay_ms: 12, jitter_ms: 4, mtu: 244, uplink_kbps: 128, downlink_kbps: 128, t_link_min_ms: 20, topology: "p2p", host_proxy: false, segment: false },
-  sub1g:    { label: "Sub-1G", class: "wireless", delay_ms: 20, jitter_ms: 5, mtu: 64, uplink_kbps: 50, downlink_kbps: 50, t_link_min_ms: 30, topology: "p2p", host_proxy: false, segment: false },
-  lora:     { label: "LoRa", class: "wireless", delay_ms: 120, jitter_ms: 20, mtu: 51, uplink_kbps: 5, downlink_kbps: 5, t_link_min_ms: 150, topology: "p2p", host_proxy: false, segment: false }
-};
+// 服务端注入与 /api/media 相同的目录。不要把介质 id 覆盖到画布连线的 id。
+const MEDIA_PRESETS = Object.fromEntries(
+  (/* ID_CELL_MEDIA */[]).map(({ id, ...preset }) => [id, preset])
+);
 
 const TOPOLOGY_OPTIONS = ["p2p", "switched", "star_host_proxy", "multi_master", "multi_drop", "mesh"];
 
@@ -505,7 +502,7 @@ const ARCHETYPES = [
   {
     key: "switch", label: "开关执行器", mode: "provider",
     caps: [{
-      index: 1, sub: 0, label: "开关", qty: "ratio", unit: "1", dtype: "bool", dir: 3,
+      index: 1, sub: 0, label: "开关", qty: "ratio", unit: "1", dtype: "bool", dir: 3, invertible: true, fail_action: 2,
       range: [0, 1], t_prod_ms: 100, stale_ms: 2000
     }],
     reqs: [],
@@ -514,7 +511,7 @@ const ARCHETYPES = [
   {
     key: "knob", label: "可调执行器", mode: "provider",
     caps: [{
-      index: 1, sub: 0, label: "输出开度", qty: "ratio", unit: "%", dtype: "f64", dir: 3,
+      index: 1, sub: 0, label: "输出开度", qty: "ratio", unit: "%", dtype: "f64", dir: 3, invertible: true, fail_action: 2,
       range: [0, 100], t_prod_ms: 100, stale_ms: 2000
     }],
     reqs: [],
@@ -667,19 +664,32 @@ function markDirty() {
 
 /* ---------- 场景读写 ---------- */
 
+function kindOptions(value) {
+  return ["状态", "事件", "命令"].map((label, i) =>
+    `<option value="${i}"${+value === i ? " selected" : ""}>${label}</option>`).join("");
+}
+
 function normalizeCap(c, i) {
   return {
     index: c.index != null ? +c.index : i + 1,
     sub: c.sub != null ? +c.sub : 0,
     label: c.label || "能力点" + (i + 1),
+    measured_object: c.measured_object ?? "",
     qty: qtyName(c.qty),
     unit: c.unit || "",
     dtype: typeof c.dtype === "number"
       ? (DTYPE_NAMES[c.dtype] || "f64")
       : (c.dtype || "f64"),
     dir: c.dir != null ? +c.dir : 1,
+    kind: c.kind ?? 0,
+    trigger: c.trigger ?? 0,
+    hold: c.hold ?? 0,
     scale: c.scale != null ? +c.scale : 0,
     range: Array.isArray(c.range) ? [+c.range[0] || 0, +c.range[1] || 0] : [0, 100],
+    target_timeout_ms: c.target_timeout_ms ?? null,
+    invertible: c.invertible === true,
+    fail_action: c.fail_action ?? 0,
+    perm: c.perm ?? 0,
     t_prod_ms: c.t_prod_ms != null ? +c.t_prod_ms : 10,
     stale_ms: c.stale_ms != null ? +c.stale_ms : 1000
   };
@@ -687,6 +697,11 @@ function normalizeCap(c, i) {
 function normalizeReq(r) {
   return {
     label: r.label || "需求",
+    index: r.index == null || +r.index === 65535 ? null : +r.index,
+    kind: r.kind ?? 0,
+    perm: r.perm ?? 0,
+    range: Array.isArray(r.range) ? r.range.slice() : undefined,
+    measured_object: r.measured_object ?? "",
     qty: qtyName(r.qty),
     unit: r.unit || "",
     want_ms: r.want_ms != null ? +r.want_ms : 50,
@@ -715,6 +730,15 @@ function normalizeLogic(l) {
     name: l.name || "规则",
     kind: l.kind || "threshold",
     sources: sources.join(","),
+    source_peers: (l.source_peers || []).join(", "),
+    source_object: l.source_object ?? "",
+    input_min: l.input_range?.[0] ?? null,
+    input_max: l.input_range?.[1] ?? null,
+    recover_ms: l.recover_ms ?? 0,
+    max_return_delta: l.max_return_delta ?? null,
+    max_output_rate: l.max_output_rate ?? null,
+    on_delay_ms: l.on_delay_ms ?? 0,
+    deadband: l.deadband ?? 0,
     op: l.op || ">=",
     threshold: l.threshold != null ? +l.threshold : (l.value != null ? +l.value : 0),
     threshold2: l.threshold2 != null ? +l.threshold2 : 0,
@@ -732,7 +756,8 @@ function loadScenario(obj) {
     name: obj.name || "画布拓扑",
     duration_ms: obj.duration_ms || 12000,
     seed: obj.seed != null ? obj.seed : 42,
-    require_link: obj.require_link !== false,
+    require_link: !!obj.require_link,
+    defaultLink: obj.link ? { ...obj.link } : undefined,
     max_hops: obj.max_hops != null ? obj.max_hops : 6,
     nodes: [], links: [],
     faults: Array.isArray(obj.faults) ? obj.faults : [],
@@ -754,12 +779,15 @@ function loadScenario(obj) {
       x: 0, y: 0,
       group: d.group || 0,
       start_ms: d.start_ms || 0,
+      link_min_ms: d.link_min_ms,
+      link_mtu: d.link_mtu,
       mode,
       preempt: !!d.preempt,
       relay: !!d.relay,
       bus_master: !!d.bus_master,
       bus_priority: d.bus_priority != null ? +d.bus_priority : 16,
       prof: d.protocol === "rt" ? 1 : (+d.prof === 1 ? 1 : 0),
+      actuators: d.actuators || [],
       caps: (d.caps || []).map(normalizeCap),
       reqs: (d.reqs || []).map(normalizeReq),
       values: (d.values || []).map(normalizeValue),
@@ -773,6 +801,10 @@ function loadScenario(obj) {
     if (!a || !b || a === b) continue;
     const media = l.media || "loopback";
     const preset = MEDIA_PRESETS[media] || MEDIA_PRESETS.loopback;
+    const baud = l.baud ?? preset.baud;
+    const rate = baud > 0 && ["uart", "rs485", "can"].includes(media)
+      ? Math.max(1, media === "can" ? Math.floor(baud / 1000) : Math.round(baud * 0.8 / 1000))
+      : null;
     G.links.push(Object.assign({
       id: "l" + lid++, a, b, media
     }, preset, {
@@ -782,8 +814,8 @@ function loadScenario(obj) {
       dup_ppm: l.dup_ppm != null ? +l.dup_ppm : 0,
       reorder_ppm: l.reorder_ppm != null ? +l.reorder_ppm : 0,
       mtu: l.mtu != null ? +l.mtu : preset.mtu,
-      uplink_kbps: l.uplink_kbps != null ? +l.uplink_kbps : preset.uplink_kbps,
-      downlink_kbps: l.downlink_kbps != null ? +l.downlink_kbps : preset.downlink_kbps,
+      uplink_kbps: l.uplink_kbps != null ? +l.uplink_kbps : (rate ?? preset.uplink_kbps),
+      downlink_kbps: l.downlink_kbps != null ? +l.downlink_kbps : (rate ?? preset.downlink_kbps),
       t_link_min_ms: l.t_link_min_ms != null ? +l.t_link_min_ms : preset.t_link_min_ms,
       topology: l.topology || preset.topology,
       host_proxy: l.host_proxy != null ? !!l.host_proxy : preset.host_proxy,
@@ -827,6 +859,9 @@ function buildScenario() {
   ensureUniqueDids();
   const devices = G.nodes.map(n => {
     const d = { name: n.name, did: n.did, group: +n.group || 0, start_ms: +n.start_ms || 0, mode: n.mode };
+    if (n.link_min_ms != null) d.link_min_ms = n.link_min_ms;
+    if (n.link_mtu != null) d.link_mtu = n.link_mtu;
+    if (n.actuators?.length) d.actuators = n.actuators;
     if (n.preempt) d.preempt = true;
     if (n.relay) d.relay = true;
     if (n.bus_master) d.bus_master = true;
@@ -835,9 +870,19 @@ function buildScenario() {
     if (n.caps.length) {
       d.caps = n.caps.map(c => {
         const o = {
-          index: +c.index || 1, sub: +c.sub || 0, label: c.label || "",
+          index: c.index ?? 1, sub: +c.sub || 0, label: c.label || "",
           qty: c.qty, t_prod_ms: +c.t_prod_ms || 0, stale_ms: +c.stale_ms || 0
         };
+        if (c.measured_object !== undefined && c.measured_object !== "") {
+          o.measured_object = c.measured_object;
+        }
+        if (c.target_timeout_ms != null) o.target_timeout_ms = c.target_timeout_ms;
+        if (+c.fail_action || (+c.dir & 2)) o.fail_action = +c.fail_action;
+        if (+c.invertible === 1) o.invertible = true;
+        if (+c.kind) o.kind = +c.kind;
+        if (+c.trigger) o.trigger = +c.trigger;
+        if (+c.hold) o.hold = +c.hold;
+        if (+c.perm) o.perm = +c.perm;
         if (c.unit) o.unit = c.unit;
         if (c.dtype != null) o.dtype = c.dtype;
         if (c.dir != null && +c.dir !== 1) o.dir = +c.dir;
@@ -852,13 +897,20 @@ function buildScenario() {
           label: r.label || "", qty: r.qty,
           want_ms: +r.want_ms || 0, stale_ms: +r.stale_ms || 0
         };
+        if (r.index != null) o.index = r.index;
+        if (+r.kind) o.kind = +r.kind;
+        if (+r.perm) o.perm = +r.perm;
+        if (r.range) o.range = r.range.slice();
+        if (r.measured_object !== undefined && r.measured_object !== "") {
+          o.measured_object = r.measured_object;
+        }
         if (r.unit) o.unit = r.unit;
         return o;
       });
     }
     if (n.values.length) {
       d.values = n.values.map(v => ({
-        index: +v.index || 1, sub: +v.sub || 0,
+        index: v.index ?? 1, sub: +v.sub || 0,
         base: +v.base || 0, amplitude: +v.amplitude || 0,
         period_ms: +v.period_ms || 1000, noise: +v.noise || 0
       }));
@@ -868,6 +920,15 @@ function buildScenario() {
         const o = { name: r.name || "规则", kind: r.kind || "threshold", output: r.output || "1.0" };
         const src = String(r.sources || "").split(/[,;\s]+/).filter(Boolean);
         if (src.length) o.sources = src;
+        const peers = String(r.source_peers || "").split(/[,，]/).map(s => s.trim()).filter(Boolean);
+        if (peers.length) o.source_peers = peers;
+        if (r.source_object) o.source_object = r.source_object.trim();
+        if (r.input_min != null || r.input_max != null) o.input_range = [r.input_min, r.input_max];
+        if (r.recover_ms) o.recover_ms = +r.recover_ms;
+        if (r.max_return_delta != null) o.max_return_delta = +r.max_return_delta;
+        if (r.max_output_rate != null) o.max_output_rate = +r.max_output_rate;
+        if (r.on_delay_ms) o.on_delay_ms = +r.on_delay_ms;
+        if (r.deadband) o.deadband = +r.deadband;
         if (r.kind === "aggregate") {
           o.agg = r.agg || "avg";
         } else {
@@ -898,7 +959,7 @@ function buildScenario() {
       mtu: +l.mtu || 0,
       uplink_kbps: +l.uplink_kbps || 0,
       downlink_kbps: +l.downlink_kbps || 0,
-      t_link_min_ms: +l.t_link_min_ms || 1,
+      t_link_min_ms: l.t_link_min_ms == null ? 1 : +l.t_link_min_ms,
       host_proxy: !!l.host_proxy,
       segment: !!l.segment,
       baud: +l.baud || 0,
@@ -914,7 +975,7 @@ function buildScenario() {
     seed: +G.seed || 42,
     require_link: !!G.require_link,
     max_hops: +G.max_hops || 6,
-    link: { media: "ethernet" },
+    link: G.defaultLink,
     devices,
     links,
     ui: { nodes: G.nodes.map(n => ({ name: n.name, x: Math.round(n.x), y: Math.round(n.y) })) }
@@ -1159,6 +1220,11 @@ function onSnapshot(d) {
   live.duration = d.duration_ms || 0;
   live.paused = !!d.paused;
   live.final = !!d.final;
+  const runError = document.getElementById("run-error");
+  const message = d.run_error ? "场景已暂停 · " + d.run_error : "";
+  if (runError.textContent !== message) runError.textContent = message;
+  runError.hidden = !message;
+
   live.devices = {};
   for (const dv of (d.devices || [])) live.devices[dv.name] = dv;
 
@@ -1671,7 +1737,11 @@ function drawNode(ctx, n) {
   ctx.fillText("cap " + n.caps.length + " · req " + n.reqs.length + (d ? " · 会话 " + sess : ""), n.x + 13, n.y + 60);
 
   let line = st.label, color = "#8b9bb0";
-  if (d && d.values.length) {
+  if (d && d.sources?.length) {
+    const active = d.sources.find(s => s.selected);
+    line = active ? "选用 " + active.peer + " · " + (active.output?.toFixed(2) ?? "—") : "无可用来源";
+    color = active ? "#3ddc97" : "#ffb454";
+  } else if (d && d.values.length) {
     const v = d.values[0];
     line = v.label + " " + (typeof v.value === "number" ? v.value.toFixed(2) : "—");
     color = v.stale ? "#ffb454" : "#3ddc97";
@@ -1916,9 +1986,16 @@ function nodeHtml(n) {
       </div>
       <div class="grid2">
         <label class="field" style="grid-column:1 / -1">名称<input data-f="label" value="${esc(c.label)}"></label>
+        <label class="field" style="grid-column:1 / -1">测量对象（可选）<input data-f="measured_object" placeholder="如 battery-01" value="${esc(c.measured_object ?? "")}"></label>
         <label class="field">量种<select data-f="qty">${qtyOptions(c.qty)}</select></label>
         <label class="field">单位<input data-f="unit" value="${esc(c.unit)}"></label>
         <label class="field">数据类型<select data-f="dtype">${dtypeOptions(c.dtype)}</select></label>
+        <label class="field">能力类别<select data-f="kind">${kindOptions(c.kind)}</select></label>
+        <label class="field">状态触发方式<select data-f="trigger">
+          <option value="0">周期读取</option>
+          <option value="1"${+c.trigger === 1 ? " selected" : ""}>变化上报</option>
+          <option value="2"${+c.trigger === 2 ? " selected" : ""}>周期读取与变化上报</option>
+        </select></label>
         <label class="field">读写方向
           <select data-f="dir">
             <option value="1"${+c.dir === 1 ? " selected" : ""}>只读</option>
@@ -1930,6 +2007,16 @@ function nodeHtml(n) {
         <label class="field">量程上限<input data-f="range_hi" type="number" value="${c.range ? c.range[1] : 100}"></label>
         <label class="field">点号<input data-f="index" type="number" value="${c.index}"></label>
         <label class="field">子号<input data-f="sub" type="number" value="${c.sub}"></label>
+        <label class="field">目标超时 ms<input data-f="target_timeout_ms" type="number" min="1" step="1" placeholder="不计时" value="${esc(c.target_timeout_ms ?? "")}"></label>
+        <label class="field">可逆（可写点必选）<select data-f="invertible">
+          <option value="0">否</option>
+          <option value="1"${+c.invertible === 1 ? " selected" : ""}>是</option>
+        </select></label>
+        <label class="field">失效动作<select data-f="fail_action">
+          <option value="0">保持</option>
+          <option value="1"${+c.fail_action === 1 ? " selected" : ""}>量程下限</option>
+          <option value="2"${+c.fail_action === 2 ? " selected" : ""}>归零</option>
+        </select></label>
         <label class="field">生产周期 ms<input data-f="t_prod_ms" type="number" value="${c.t_prod_ms}"></label>
         <label class="field">过期 ms<input data-f="stale_ms" type="number" value="${c.stale_ms}"></label>
       </div>
@@ -1943,8 +2030,11 @@ function nodeHtml(n) {
       </div>
       <div class="grid2">
         <label class="field" style="grid-column:1 / -1">名称<input data-f="label" value="${esc(r.label)}"></label>
+        <label class="field" style="grid-column:1 / -1">要求的测量对象（可选）<input data-f="measured_object" placeholder="留空表示不限对象" value="${esc(r.measured_object ?? "")}"></label>
+        <label class="field">需求类别<select data-f="kind">${kindOptions(r.kind)}</select></label>
         <label class="field">量种<select data-f="qty">${qtyOptions(r.qty)}</select></label>
         <label class="field">单位<input data-f="unit" value="${esc(r.unit)}"></label>
+        <label class="field" style="grid-column:1 / -1">指定点号（可选）<input data-f="index" type="number" min="0" max="65534" step="1" placeholder="不限点号" value="${r.index ?? ""}"></label>
         <label class="field">期望周期 ms<input data-f="want_ms" type="number" value="${r.want_ms}"></label>
         <label class="field">过期 ms<input data-f="stale_ms" type="number" value="${r.stale_ms}"></label>
       </div>
@@ -1981,6 +2071,13 @@ function nodeHtml(n) {
           </select>
         </label>
         <label class="field">输入点（如 1.0,2.0）<input data-f="sources" value="${esc(r.sources)}"></label>
+        <label class="field" style="grid-column:1 / -1">输入来源（按优先顺序，单个输入点）<input data-f="source_peers" placeholder="如 main, backup" value="${esc(r.source_peers || "")}"></label>
+        <label class="field" style="grid-column:1 / -1">自动选源对象（与指定来源二选一）<input data-f="source_object" placeholder="如 pack" value="${esc(r.source_object || "")}"></label>
+        <label class="field">有效输入下限<input data-f="input_min" type="number" step="any" value="${esc(r.input_min ?? "")}"></label>
+        <label class="field">有效输入上限<input data-f="input_max" type="number" step="any" value="${esc(r.input_max ?? "")}"></label>
+        <label class="field">回切最大偏差<input data-f="max_return_delta" type="number" min="0" step="any" placeholder="不限" value="${esc(r.max_return_delta ?? "")}"></label>
+        <label class="field">输出每秒最大变化（单点平均）<input data-f="max_output_rate" type="number" min="0" step="any" placeholder="不限" value="${esc(r.max_output_rate ?? "")}"></label>
+        <label class="field">回切等待 ms<input data-f="recover_ms" type="number" min="0" step="1" value="${esc(r.recover_ms ?? 0)}"></label>
         <label class="field">输出点<input data-f="output" value="${esc(r.output)}"></label>
         <label class="field">目标设备（空=本地）<input data-f="target" value="${esc(r.target)}"></label>
         <label class="field">聚合方式<select data-f="agg">${aggOptions(r.agg)}</select></label>
@@ -2154,14 +2251,15 @@ function newListItem(n, key) {
     const idx = n.caps.reduce((m, c) => Math.max(m, +c.index || 0), 0) + 1;
     return {
       index: idx, sub: 0, label: "能力点", qty: "ratio", unit: "", dtype: "f64",
-      dir: 1, scale: 0, range: [0, 100], t_prod_ms: 100, stale_ms: 1000
+      dir: 1, kind: 0, trigger: 0, invertible: false, fail_action: 0,
+      scale: 0, range: [0, 100], t_prod_ms: 100, stale_ms: 1000
     };
   }
   if (key === "reqs") {
     return { label: "需求", qty: "ratio", unit: "", want_ms: 100, stale_ms: 1000 };
   }
   if (key === "values") {
-    const idx = n.caps.length ? +n.caps[0].index || 1 : 1;
+    const idx = n.caps[0]?.index ?? 1;
     return { index: idx, sub: 0, base: 0, amplitude: 1, period_ms: 5000, noise: 0 };
   }
   return {
@@ -2188,7 +2286,11 @@ function bindList(box, node, key) {
           markDirty();
           return;
         }
-        if (inp.type === "number") node[key][i][f] = parseFloat(inp.value || "0") || 0;
+        if ((key === "reqs" && f === "index") || (key === "caps" && f === "target_timeout_ms") ||
+            (key === "logic" && ["max_return_delta", "max_output_rate", "input_min", "input_max"].includes(f))) {
+          node[key][i][f] = inp.value === "" ? null : inp.valueAsNumber;
+        } else if (inp.type === "number") node[key][i][f] = parseFloat(inp.value || "0") || 0;
+        else if (f === "invertible") node[key][i][f] = inp.value === "1";
         else node[key][i][f] = inp.value;
         markDirty();
       });
@@ -2304,7 +2406,7 @@ function bindLink(l) {
           l.uplink_kbps = k;
           l.downlink_kbps = k;
         } else if (l.media === "can") {
-          const k = Math.max(1, Math.round(l.baud / 1000));
+          const k = Math.max(1, Math.floor(l.baud / 1000));
           l.uplink_kbps = k;
           l.downlink_kbps = k;
         }
@@ -2361,6 +2463,22 @@ function updatePowerCard() {
   }
 }
 
+function sourceRows(sources = []) {
+  const num = v => typeof v === "number" ? v.toFixed(2) : "—";
+  return sources.map(s => {
+    let status = s.available ? "可用" : "不可用";
+    if (s.out_of_range) status = "原始读数越界，已排除";
+    else if (s.selected) status = "选用 · 输出 " + num(s.output);
+    else if (s.blocked_limit != null) status = "偏差超过 " + num(s.blocked_limit) + "，暂停回切";
+    else if (s.remaining_ms != null) status = s.remaining_ms
+      ? "恢复中 · 还需 " + s.remaining_ms + " ms" : "等待新样本";
+    return `<div class="live-val ${!s.available || s.blocked_limit != null ? "stale" : ""}">
+      <span>${esc(s.rule)} · ${esc(s.peer)}</span><span class="n">${num(s.input)}</span>
+      <span class="n" style="grid-column:1/-1">${status}</span>
+    </div>`;
+  }).join("");
+}
+
 function updateLiveBox() {
   const box = document.getElementById("live-box");
   if (!box || !selected) return;
@@ -2379,9 +2497,9 @@ function updateLiveBox() {
         <div class="dim">${esc(s.role)}${s.stale ? " · 已过期" : ""}${s.error ? " · " + esc(s.error) : ""}</div>
       </div>`).join("") : '<div class="dim">暂无会话</div>';
     const vals = d.values.length ? d.values.map(v => `
-      <div class="live-val ${v.stale ? "stale" : ""}">
-        <span>${esc(v.label || (v.index + "/" + v.sub))}</span>
-        <span class="n">${typeof v.value === "number" ? v.value.toFixed(3) : "—"}</span>
+      <div class="live-val ${v.stale || v.quality !== 0 ? "stale" : ""}">
+        <span>${v.source ? esc(v.source) + " · " : ""}${esc(v.label || (v.index + "/" + v.sub))}</span>
+        <span class="n">${v.quality === 2 ? "失效" : typeof v.value === "number" ? v.value.toFixed(3) : "—"}</span>
       </div>`).join("") : "";
     const status = !d.powered ? "已断电"
       : !d.awake ? "休眠"
@@ -2394,6 +2512,7 @@ function updateLiveBox() {
       <div class="live-row"><span>presence</span><b>${d.presence}</b></div>
       <div class="live-row"><span>状态</span><b>${status}</b></div>
       <div class="live-row"><span>帧 tx / rx</span><b>${d.counters.tx} / ${d.counters.rx}</b></div>
+      ${sourceRows(d.sources)}
       ${sess}
       ${vals}`;
     box.querySelectorAll("[data-live-power]").forEach(btn => {

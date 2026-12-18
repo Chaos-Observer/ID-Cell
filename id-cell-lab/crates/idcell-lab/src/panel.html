@@ -175,6 +175,11 @@
   }
   .frame-detail b { color: var(--accent); font-weight: 500; }
   footer { color: #44536b; font-size: 11px; padding: 0 20px 24px; }
+  #run-error {
+    position: fixed; top: 68px; left: 50%; transform: translateX(-50%); z-index: 100;
+    max-width: min(760px, 92vw); padding: 10px 15px; border: 1px solid var(--warn);
+    border-radius: 8px; background: #221e19; color: var(--warn); overflow-wrap: anywhere;
+  }
 </style>
 </head>
 <body>
@@ -199,6 +204,7 @@
   <button id="btn-step">步进</button>
   <button id="btn-reset">重置</button>
 </header>
+<div id="run-error" role="alert" hidden></div>
 
 <main>
   <div class="stats" id="stats"></div>
@@ -272,7 +278,12 @@ function render(data) {
     fmtMs(data.now_ms) + " / " + fmtMs(data.duration_ms);
 
   const st = document.getElementById("status");
-  if (data.now_ms >= data.duration_ms) {
+  const runError = document.getElementById("run-error");
+  const message = data.run_error ? "场景已暂停 · " + data.run_error : "";
+  if (runError.textContent !== message) runError.textContent = message;
+  runError.hidden = !message;
+  document.getElementById("btn-pause").textContent = data.paused ? "继续" : "暂停";
+  if (data.final) {
     st.textContent = "已完成"; st.className = "pill done";
   } else if (data.paused) {
     st.textContent = "已暂停"; st.className = "pill pause";
@@ -504,7 +515,7 @@ function renderDevices(data) {
         ${d.values.map(v => `
           <tr class="${v.stale ? "stale" : ""}">
             <td>${v.index}/${v.sub}</td>
-            <td>${esc(v.label)}</td>
+            <td>${v.source ? esc(v.source) + " · " : ""}${esc(v.label)}</td>
             <td class="num">${valueText(v)}</td>
             <td class="age">${v.age_ms}ms</td>
             <td class="ctl">${controlHtml(d.name, v)}</td>

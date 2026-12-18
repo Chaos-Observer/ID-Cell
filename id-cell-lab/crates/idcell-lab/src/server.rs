@@ -14,14 +14,22 @@
 //!   POST /api/write       面板写值（provider/index/sub/value，开关或模拟量）
 
 use crate::Sim;
-use idcell_scenario::{apply_fault, parse_json, FaultDef, Scenario};
+use idcell_scenario::{apply_fault, parse_json, FaultDef, Scenario, ScenarioRunner};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const PANEL_HTML: &str = include_str!("panel.html");
-const EDITOR_HTML: &str = include_str!("editor.html");
+fn editor_html() -> &'static str {
+    static HTML: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HTML.get_or_init(|| {
+        include_str!("editor.html").replace(
+            "/* ID_CELL_MEDIA */[]",
+            &idcell_engine::media_catalog_json(),
+        )
+    })
+}
 
 pub fn serve(
     scenario: Scenario,
@@ -32,7 +40,7 @@ pub fn serve(
     let listener = TcpListener::bind(("127.0.0.1", port))
         .map_err(|e| format!("监听 127.0.0.1:{port} 失败：{e}"))?;
 
-    let sim = Arc::new(Mutex::new(Sim::new(scenario, scenario_json, speed)));
+    let sim = Arc::new(Mutex::new(Sim::new(scenario, scenario_json, speed)?));
     spawn_ticker(Arc::clone(&sim));
 
     println!("ID-CELL 仿真控制台已启动：http://127.0.0.1:{port}/");
@@ -65,7 +73,7 @@ fn spawn_ticker(sim: Arc<Mutex<Sim>>) {
                 Ok(g) => g,
                 Err(_) => return,
             };
-            if guard.paused || guard.world.finished {
+            if guard.paused || guard.runner.world.finished {
                 acc = 0.0;
                 continue;
             }
@@ -73,7 +81,9 @@ fn spawn_ticker(sim: Arc<Mutex<Sim>>) {
             let step = acc.floor() as u64;
             if step > 0 {
                 acc -= step as f64;
-                guard.advance(step);
+                if let Err(error) = guard.advance(step) {
+                    eprintln!("场景已暂停，{error}");
+                }
             }
         }
     });
@@ -117,7 +127,7 @@ fn handle_client(mut stream: TcpStream, sim: Arc<Mutex<Sim>>) -> std::io::Result
                 &mut stream,
                 "200 OK",
                 "text/html; charset=utf-8",
-                EDITOR_HTML.as_bytes(),
+                editor_html().as_bytes(),
             )?;
         }
         ("GET", "/panel") | ("GET", "/panel.html") => {
@@ -276,7 +286,10 @@ fn respond(
 fn snapshot_json(sim: &Arc<Mutex<Sim>>) -> String {
     match sim.lock() {
         Ok(g) => {
-            let mut s = g.world.snapshot(80).to_json();
+            let mut s = g.runner.world.snapshot(80).to_json();
+            if let Some(error) = &g.run_error {
+                s.insert_str(1, &format!("\"run_error\":\"{}\",", idcell_engine::json_escape(error)));
+            }
             // 顶层补充面板需要的运行参数与断言实时预览
             s.insert_str(
                 1,
@@ -284,10 +297,10 @@ fn snapshot_json(sim: &Arc<Mutex<Sim>>) -> String {
                     "\"paused\":{},\"speed\":{},\"scenario\":\"{}\",",
                     g.paused,
                     g.speed,
-                    idcell_engine::json_escape(&g.scenario.name)
+                    idcell_engine::json_escape(&g.runner.scenario().name)
                 ),
             );
-            let assertions = idcell_scenario::evaluate_all(&g.world, &g.scenario.asserts);
+            let assertions = idcell_scenario::evaluate_all(&g.runner.world, &g.runner.scenario().asserts);
             let mut tail = String::from(",\"assertions\":[");
             for (i, a) in assertions.iter().enumerate() {
                 if i > 0 {
@@ -296,7 +309,7 @@ fn snapshot_json(sim: &Arc<Mutex<Sim>>) -> String {
                 tail.push_str(&a.to_json());
             }
             tail.push_str("],\"final\":");
-            tail.push_str(if g.world.now_ms >= g.world.duration_ms {
+            tail.push_str(if g.runner.world.finished {
                 "true"
             } else {
                 "false"
@@ -316,11 +329,14 @@ fn apply_scenario(sim: &Arc<Mutex<Sim>>, body: &[u8]) -> Result<String, String> 
     let text = std::str::from_utf8(body).map_err(|_| "请求体不是 UTF-8".to_string())?;
     let scenario = Scenario::parse(text)?;
     // 画布提交的拓扑先过启动前校验，避免把跑不通的连线带进仿真。
-    scenario.validate().check()?;
     let devices = scenario.devices.len();
     let links = scenario.links.len();
+    let runner = ScenarioRunner::new(scenario)?;
     let mut guard = sim.lock().map_err(|_| "状态锁损坏".to_string())?;
-    guard.apply_scenario(scenario, text.to_string());
+    guard.runner = runner;
+    guard.scenario_json = text.to_string();
+    guard.run_error = None;
+    guard.paused = false;
     Ok(format!("已应用拓扑：{devices} 台设备、{links} 条连线"))
 }
 
@@ -343,8 +359,7 @@ fn control(sim: &Arc<Mutex<Sim>>, body: &[u8]) -> Result<String, String> {
             Ok(if guard.paused { "已暂停" } else { "已继续" }.into())
         }
         "step" => {
-            guard.paused = true;
-            guard.world.step_event();
+            guard.step()?;
             Ok("已步进一个事件".into())
         }
         "reset" => {
@@ -410,7 +425,7 @@ fn inject_fault(sim: &Arc<Mutex<Sim>>, body: &[u8]) -> Result<String, String> {
         code: json.str_field("code").unwrap_or_default(),
     };
     let mut guard = sim.lock().map_err(|_| "状态锁损坏".to_string())?;
-    apply_fault(&mut guard.world, &fault)?;
+    apply_fault(&mut guard.runner.world, &fault)?;
     Ok(format!("已注入 {}", fault.kind))
 }
 
@@ -426,7 +441,7 @@ fn write_point(sim: &Arc<Mutex<Sim>>, body: &[u8]) -> Result<String, String> {
         .str_field("intent")
         .unwrap_or_else(|| "panel-write".into());
     let mut guard = sim.lock().map_err(|_| "状态锁损坏".to_string())?;
-    guard.world.panel_write(&provider, index, sub, value, &intent)
+    guard.runner.world.panel_write(&provider, index, sub, value, &intent)
 }
 
 /// 运行中发起一次查询（无需等到场景里预设的故障时刻）。
@@ -443,12 +458,53 @@ fn request_query(sim: &Arc<Mutex<Sim>>, body: &[u8]) -> Result<String, String> {
     };
     let hop_limit = json.u64_field("hop_limit").unwrap_or(0) as u32;
     let mut guard = sim.lock().map_err(|_| "状态锁损坏".to_string())?;
-    let ok = guard
-        .world
+    let ok = guard.runner.world
         .request_query(&device, &peer, &selector, mode, hop_limit);
     if ok {
         Ok(format!("{device} 已发起查询 selector={selector}"))
     } else {
         Err(format!("查询未生效：设备/对端无法解析，或仿真已结束（{device} / {peer}）"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editor_uses_engine_media_defaults() {
+        let html = editor_html();
+        assert!(!html.contains("/* ID_CELL_MEDIA */"));
+        assert!(html.contains(&idcell_engine::media_catalog_json()));
+    }
+
+    #[test]
+    fn failed_fault_pauses_both_playback_and_step_until_reset_or_replacement() {
+        let text = include_str!("../../../scenarios/partition.json");
+        let invalid = text.replace(r#""a": "plc-01""#, r#""a": "missing""#);
+        let scenario = Scenario::parse(&invalid).unwrap();
+        let cli_error = idcell_scenario::run(&scenario, None).unwrap_err();
+        let sim = Arc::new(Mutex::new(Sim::new(scenario, invalid, 1.0).unwrap()));
+        let error = sim.lock().unwrap().advance(3000).unwrap_err();
+        assert_eq!(cli_error, error);
+        for part in ["1200 ms", "partition", "missing", "hmi-01"] {
+            assert!(error.contains(part), "{error}");
+        }
+        let snapshot = || parse_json(&snapshot_json(&sim)).unwrap();
+        let failed = snapshot();
+        assert_eq!(failed.bool_field("paused"), Some(true));
+        assert_eq!(failed.u64_field("now_ms"), Some(1200));
+        assert_eq!(failed.str_field("run_error"), Some(error.clone()));
+        assert_eq!(control(&sim, br#"{"cmd":"step"}"#).unwrap_err(), error);
+        control(&sim, br#"{"cmd":"reset"}"#).unwrap();
+        assert!(snapshot().get("run_error").is_none());
+        assert_eq!(snapshot().u64_field("now_ms"), Some(0));
+        assert!(sim.lock().unwrap().advance(3000).is_err());
+        apply_scenario(&sim, text.as_bytes()).unwrap();
+        sim.lock().unwrap().advance(3000).unwrap();
+        let replaced = snapshot();
+        assert!(replaced.get("run_error").is_none());
+        assert_eq!(replaced.bool_field("paused"), Some(false));
+        assert_eq!(replaced.u64_field("now_ms"), Some(3000));
     }
 }
