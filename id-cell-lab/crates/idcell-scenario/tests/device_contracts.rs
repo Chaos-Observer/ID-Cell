@@ -444,3 +444,50 @@ fn invalid_object_names_and_ambiguous_addresses_are_rejected() {
     scenario.devices[0].did = scenario.devices[1].did.clone();
     assert!(scenario.validate().has_errors());
 }
+
+#[test]
+fn public_screening_explains_rejections_even_when_another_point_binds() {
+    let mut scene = Scenario::parse(TEMPERATURES).unwrap();
+    scene.devices[0].caps[0].purpose = Some("setpoint".into());
+    scene.devices[0].caps[1].purpose = Some("air_temperature".into());
+    scene.devices[1].reqs[0].purpose = Some("air_temperature".into());
+    let mut r = ScenarioRunner::new(scene).unwrap();
+    r.run_to_end().unwrap();
+    assert_eq!(binding(&r, "monitor", "thermometer").index, 2);
+    let rejection = r.world.trace.entries().iter().find(|e| {
+        e.from == "monitor" && e.to == "thermometer" && e.kind == "match_rejected"
+    }).unwrap();
+    assert!(rejection.detail.contains("1/0"));
+    assert!(rejection.detail.contains("index 当前 1，要求 2"));
+    assert!(rejection.detail.contains("purpose 当前 setpoint，要求 air_temperature"));
+    assert!(!rejection.detail.contains("perm"));
+}
+
+#[test]
+fn wildcard_selection_is_independent_of_descriptor_order() {
+    for reverse in [false, true] {
+        let mut scene = Scenario::parse(TEMPERATURES).unwrap();
+        scene.devices[1].reqs[0].index = None;
+        if reverse {
+            scene.devices[0].caps.reverse();
+        }
+        let mut r = ScenarioRunner::new(scene).unwrap();
+        r.run_to_end().unwrap();
+        assert_eq!(binding(&r, "monitor", "thermometer").index, 1);
+        assert!(r.world.trace.entries().iter().any(|e| {
+            e.kind == "match" && e.from == "monitor"
+                && e.detail.contains("2 组通过初筛") && e.detail.contains("1/0")
+        }));
+    }
+}
+
+#[test]
+fn object_mismatch_identifies_the_required_installation() {
+    let mut r = start(OBJECTS);
+    r.advance_to(1499).unwrap();
+    assert!(r.world.trace.entries().iter().any(|e| {
+        e.kind == "match_rejected" && e.to == "ambient-sensor"
+            && e.detail.contains("measured_object 当前 未登记，要求 battery-01")
+    }));
+    assert!(r.world.contract_of("monitor", "ambient-sensor").is_none());
+}

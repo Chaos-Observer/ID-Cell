@@ -5,7 +5,7 @@ use super::{
     Device, FragBuffer, Role, RunMode, Session, Stage, get_u32, get_u64, get_u8,
 };
 use idcell_core::consts::{DISCOVER_PROBE, ROLE_CAPABILITY, ROLE_REQUIREMENT, ftype, tlv_type};
-use idcell_core::desc::matches_public;
+use idcell_core::desc::constraint_misses;
 use idcell_core::{Capability, Did, ErrCode, Frame, TlvWriter, crc16, decode_tlvs};
 
 impl Device {
@@ -461,19 +461,40 @@ impl Device {
             caps
         };
         let mut candidates = Vec::new();
-        let mut unmatched_object = None;
+        // 限制单次 HELLO 的拒绝日志量，所有点仍参与初筛。权限由提供方复核。
+        const REJECTION_LIMIT: usize = 8;
+        let mut rejected = 0;
         for (slot, req) in self.reqs.iter().enumerate() {
             for cap in &caps {
-                if let Some(object) = self.required_objects.get(&slot) {
-                    if self.source_objects.get(&(f.src, cap.index, cap.sub)) != Some(object) {
-                        unmatched_object = Some(object);
-                        continue;
-                    }
-                }
-                if matches_public(req, cap).is_ok() {
+                let actual = self.source_objects.get(&(f.src, cap.index, cap.sub));
+                let wrong_object = self.required_objects.get(&slot).filter(|o| Some(*o) != actual);
+                let misses = constraint_misses(req, cap, false);
+                if wrong_object.is_none() && misses.is_empty() {
                     candidates.push((slot, cap.clone()));
+                    continue;
                 }
+                rejected += 1;
+                if rejected > REJECTION_LIMIT {
+                    continue;
+                }
+                let mut reasons = Vec::new();
+                if let Some(expected) = wrong_object {
+                    let current = actual.map(|s| s.as_str()).unwrap_or("未登记");
+                    reasons.push(format!("measured_object 当前 {current}，要求 {expected}"));
+                }
+                for miss in misses {
+                    let current = if miss.current.is_empty() { "未声明" } else { &miss.current };
+                    reasons.push(format!("{} 当前 {}，要求 {}", miss.field, current, miss.required));
+                }
+                out.push(self.trace("match_rejected", f.src, format!(
+                    "需求 {slot} 排除 {}/{}，{}", cap.index, cap.sub, reasons.join("；")
+                )));
             }
+        }
+        if rejected > REJECTION_LIMIT {
+            out.push(self.trace("match_rejected_more", f.src, format!(
+                "另有 {} 组需求与能力点未通过初筛", rejected - REJECTION_LIMIT
+            )));
         }
         candidates.sort_by_key(|(slot, c)| (*slot, c.index, c.sub));
         for (slot, c) in &candidates {
@@ -482,14 +503,12 @@ impl Device {
                 slot, c.index, c.sub, c.label, c.qty, c.unit, c.t_prod_ms
             )));
         }
+        let count = candidates.len();
         let Some((slot, cap)) = candidates.into_iter().next() else {
             out.push(self.trace(
                 "no_match",
                 f.src,
-                match unmatched_object {
-                    Some(object) => format!("HELLO 中没有符合约束的测量点，要求对象 {object}"),
-                    None => "HELLO 中没有满足需求的能力点（量种/单位/量程/类型）".to_string(),
-                },
+                format!("对端没有通过初筛的能力点，共排除 {rejected} 组，详见 match_rejected"),
             ));
             return;
         };
@@ -513,7 +532,10 @@ impl Device {
         out.push(self.trace(
             "match",
             f.src,
-            format!("选中能力点 {}/{}（{}）", cap.index, cap.sub, cap.label),
+            format!(
+                "对端有 {count} 组通过初筛，按需求顺序、点号、子点号升序选中需求 {slot} 的 {}/{}（{}），提交 MATCH 复核",
+                cap.index, cap.sub, cap.label
+            ),
         ));
     }
 }

@@ -82,6 +82,8 @@ cargo run -p idcell-lab -- serve scenarios/ideal.json --port 8787 --speed 1
 
 省略需求点号或使用 65535 表示不限点号，0 是有效点号。点号由设备定义，多台设备可以使用相同编号。运行示例时在 `id-cell-lab` 下执行 `cargo run -p idcell-lab -- run scenarios/match_index.json`。
 
+在 `id-cell-lab` 运行 `cargo run --locked -p idcell-lab -- run scenarios/match_index.json --trace target/match.jsonl`。查看 `match_rejected` 可知环境温度点的索引为 1，需求指定了 2。`match_candidate` 列出通过初筛的点，`match` 记录同一提供方内按需求声明顺序、点号、子点号升序提交复核的首个候选。权限由提供方复核，最终绑定结果看会话状态。每份 HELLO 最多记录 8 组拒绝详情，`match_rejected_more` 汇总其余数量，全部点仍参与筛选。
+
 [跨设备温度场景](id-cell-lab/scenarios/match_object.json) 中，环境和电池传感器都使用 2 号点。在电池传感器的能力点和监控端的需求点上分别填写 `"measured_object": "battery-01"`。监控端会等待电池传感器上线，再接收 42 °C。运行 `cargo run -p idcell-lab -- run scenarios/match_object.json` 可以验证数据来源。
 
 测量对象是 Rust 仿真平台的安装配置。场景加载时按设备 DID、点号、子号建立对应关系。名称去除首尾空白后区分大小写。省略需求侧字段可接受任意对象，指定后只接受对象相同且其他条件同时满足的点。换设备时把对象标识配置到新设备的对应点上。配置在本地生效，v0.11 报文和 C 设备不会自动传递该字段。多个设备可为同一对象提供读数，联动规则可以指定来源优先顺序。
